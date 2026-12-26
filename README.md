@@ -4,7 +4,7 @@
 ![Python](https://img.shields.io/badge/Python-3776AB?logo=python&logoColor=white)
 ![uv](https://img.shields.io/badge/uv-DE5FE9?logo=uv&logoColor=white)
 
-[導入ガイド](docs/setup-guide.md) · [遊び方](docs/user-manual.md) · [管理者向け設定](docs/admin-manual.md) · [変更履歴](CHANGELOG.md)
+**[公開ページ(はじめての方はこちら)](https://c0c25027.github.io/Anonymous-posting-game/)** · [導入ガイド](docs/setup-guide.md) · [遊び方](docs/user-manual.md) · [管理者向け設定](docs/admin-manual.md) · [変更履歴](CHANGELOG.md)
 
 Discord サーバーで動かす、匿名投稿の Bot です。投稿者はランダムな表示名で投稿します。ただし、開示を求める絵文字のリアクションが指定の数だけ付くか、週次の抽選に当たると、投稿者が公開されます。**「ばれるかもしれない」という緊張感を楽しむためのもの**で、完全な匿名を守るためのものではありません。
 

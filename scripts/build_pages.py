@@ -288,7 +288,7 @@ class SiteBuilder:
             mark = ' aria-current="page"' if url == current else ""
             return f'<li><a href="{url}"{mark}>{html.escape(name)}</a></li>'
         nav = item("index.html", "トップ") + "".join(item(p.output, p.nav) for p in PAGES if p.nav)
-        footer = "".join(item(p.output, self.names[p.output]) for p in PAGES) + item(self.repo, "ソースコード(GitHub)")
+        footer = "".join(item(p.output, self.names[p.output]) for p in PAGES) + item(self.repo, "ソースコードを見る(GitHub)")
         body = self.number(body)
         values = {"title": html.escape(title), "description": html.escape(description), "nav": nav,
                   "footer": footer, "body": body}
@@ -329,6 +329,7 @@ class SiteBuilder:
         """トップページの HTML を作ります。"""
         body = re.sub(r"\{\{figure:([\w-]+)\}\}", lambda m: self.figure(m.group(1)),
                       (SITE / "index.html").read_text(encoding="utf-8"))
+        body = body.replace("{{repo}}", html.escape(self.repo))
         return self.wrap("Anonymous-posting-game | 匿名で投稿できる。でも、ばれるかもしれない。", TOP_DESCRIPTION,
                          f'<main id="main">{body}</main>', "index.html")
 
