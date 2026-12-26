@@ -94,8 +94,8 @@ async def test_answer_that_could_not_be_sent_by_dm_is_shown_here_once(world):
 
 
 async def test_no_message_ends_with_a_lone_heading(world):
-    """規約とマニュアルを Discord の中で分けて出すとき、どの塊も見出しで終わらない。"""
-    pages = [*world.manual.terms_pages(), *await world.manual.pages()]
-    assert len(pages) >= 4
+    """マニュアルを Discord の中で分けて出すとき、どの塊も見出しで終わらない。"""
+    pages = [*await world.manual.pages()]
+    assert len(pages) >= 2
     for page in pages:
         assert len(page) <= 1900 and not page.splitlines()[-1].startswith("#"), page[-60:]

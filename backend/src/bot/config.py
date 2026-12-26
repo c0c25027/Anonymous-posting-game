@@ -46,6 +46,12 @@ def _int(env: Mapping[str, str], key: str, default: int | None, problems: list[s
     return value
 
 
+OFFICIAL_PAGES = "https://c0c25027.github.io/Anonymous-posting-game/"
+OFFICIAL_TERMS_URL = OFFICIAL_PAGES + "terms.html"
+OFFICIAL_PRIVACY_URL = OFFICIAL_PAGES + "privacy.html"
+OFFICIAL_MANUAL_URL = OFFICIAL_PAGES + "user.html"
+
+
 def _url(env: Mapping[str, str], key: str, problems: list[str]) -> str:
     """環境変数を、公開ページの URL として取得します。
 
@@ -80,7 +86,7 @@ class Config:
         backup_max_days: バックアップを残す日数。世代数とは別に、過ぎたものを消す。
         media_max_bytes / media_max_total_bytes: 添付1個・1投稿の合計の上限（バイト）。
         post_rate_count / post_rate_seconds: 連投の制限（この秒数に、この件数まで。0件なら制限しない）。
-        manual_url / terms_url / privacy_url: 公開ページの URL（未設定なら Discord の中だけで案内する）。
+        manual_url / terms_url / privacy_url: 公開ページの URL（環境変数が未設定なら、公式の公開ページ）。
     """
 
     token: str
@@ -187,7 +193,8 @@ class Config:
             retention_days=retention or 90,
             post_rate_count=5 if rate_count is None else rate_count,
             post_rate_seconds=rate_seconds or 60,
-            manual_url=manual_url, terms_url=terms_url, privacy_url=privacy_url,
+            manual_url=manual_url or OFFICIAL_MANUAL_URL, terms_url=terms_url or OFFICIAL_TERMS_URL,
+            privacy_url=privacy_url or OFFICIAL_PRIVACY_URL,
             media_max_files=max_files or 4,
             log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper() or "INFO",
         )

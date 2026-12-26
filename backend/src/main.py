@@ -8,7 +8,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 from bot.app import App
-from bot.config import Config, ConfigError
+from bot.config import OFFICIAL_PRIVACY_URL, Config, ConfigError
 from bot.cogs.admin_cog import AdminCog
 from bot.cogs.events_cog import EventsCog
 from bot.cogs.post_cog import PostCog
@@ -59,8 +59,8 @@ class AnonBot(commands.Bot):
         self.app.media.cleanup_all()  # 前回の停止で残った添付の一時ファイルを消す
         if not AvTool.available():
             log.warning("ffmpeg / ffprobe not found: audio and video posts are unavailable")
-        if not self.config.privacy_url:
-            log.warning("PRIVACY_URL is not set: Discord requires a public privacy policy for your application")
+        if self.config.privacy_url == OFFICIAL_PRIVACY_URL:
+            log.warning("PRIVACY_URL is not set: using the standard page. Register a privacy policy for your application")
         await self.app.rules.place()
         await self.app.notifier.notify("optional", "Botが起動しました", f"ログイン: {self.user}")
 

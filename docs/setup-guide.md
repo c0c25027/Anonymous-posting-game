@@ -95,11 +95,11 @@ bash scripts/setup.sh         # 設定を書く .env ができます
 | `REVEAL_CHANNEL_ID` | はい | 開示チャンネルの ID |
 | `OWNER_USER_ID` | はじめの1回 | 自分のユーザー ID。Owner がいないときだけ、Owner として登録します |
 | `TARGET_EMOJI` | いいえ | 開示を求める絵文字。空なら 🔍。決め方は下の「開示の絵文字を選ぶ」にあります |
-| `TERMS_URL`、`PRIVACY_URL`、`MANUAL_URL` | 推奨 | 規約などの公開ページの URL。標準の文書を使うときは、`.env.example` に書いてある公式ページの URL をそのまま使えます |
+| `TERMS_URL`、`PRIVACY_URL`、`MANUAL_URL` | いいえ | 規約などの公開ページの URL。空なら、公式の公開ページです。書き直した文書を使うときは、その URL を書きます |
 | `GUILD_ID` | いいえ | 使えるサーバーの ID。空なら、投稿チャンネルがあるサーバーです |
 | `RETENTION_DAYS` | いいえ | 投稿者の ID を保存する日数。最初は90日で、7日以上にします |
 
-`TERMS_URL` が空のときは、規約の全文を Discord の中で表示します。ほかの変数と最初の値は、`.env.example` に書いてあります。
+はじめて投稿する人には、この URL を DM で送ります。ほかの変数と最初の値は、`.env.example` に書いてあります。
 
 ### 開示の絵文字を選ぶ
 

@@ -81,28 +81,33 @@ async def show_consent(app: "App", interaction: discord.Interaction, result: "Ga
                        update: bool = False) -> None:
     """同意画面(または設定変更の確認画面)を、本人にだけ見せます。
 
-    はじめての人には、先に利用規約の案内(TermsView)を出します。「読みました」を押すと、もう一度ここを通り、
-    条件を確かめる画面(ConsentView)に進みます。
+    はじめての人には、利用規約などの URL を DM で送り、公開の条件と「利用規約を読みました」のボタンを出します。
+    DM を送れないときは、同じ画面にリンクのボタンと、サーバーのルールを出します。
 
     Args:
         app: App です。
         interaction: まだ応答していないインタラクションです。
         result: 判定の結果です(kind が 'consent' のもの)。
         proceed: 同意の後に続ける処理です。
-        update: True なら、新しく出さずに、今の画面を書き換えます(規約を読んだ後と、見ている間に設定が変わったとき)。
+        update: True なら、新しく出さずに、今の画面を書き換えます(見ている間に設定が変わったとき)。
     """
     assert result.consent is not None
-    if not update and result.consent.kind == "first":
-        await interaction.response.send_message(embed=app.consent.intro_embed(), view=TermsView(app, interaction, proceed),
-                                                ephemeral=True)
-        return
-    view = ConsentView(app, interaction, result.consent.rev, result.consent.kind == "changed", proceed)
-    embeds = await app.consent.embeds(interaction.user.id, result.consent)
+    first = result.consent.kind == "first"
+    if not update:
+        await interaction.response.defer(ephemeral=True, thinking=True)  # DM の送信を待つ間の、時間切れを防ぎます
+    if not first:
+        guided = True
+    elif update:
+        guided = app.consent.guided(interaction.user.id)
+    else:
+        guided = await app.consent.send_guide(interaction.user)
+    view = ConsentView(app, interaction, result.consent.rev, not first, proceed, links=not first or not guided)
+    embeds = await app.consent.embeds(interaction.user.id, result.consent, guided)
     if update:
         await interaction.response.edit_message(embeds=embeds, view=view)
     else:
-        await interaction.response.send_message(embeds=embeds, view=view, ephemeral=True,
-                                                allowed_mentions=discord.AllowedMentions.none())
+        await interaction.followup.send(embeds=embeds, view=view, ephemeral=True,
+                                        allowed_mentions=discord.AllowedMentions.none())
 
 
 class PrivateView(ui.View):
@@ -138,43 +143,11 @@ class PrivateView(ui.View):
         await _safe_followup(interaction, ERROR_TEXT)
 
 
-class TermsView(PrivateView):
-    """1画面目です。「利用規約を読む」「読みました」「やめる」を出します。
-
-    リンクのボタンは、押されても Bot に届きません(Discord の仕様です)。そのため、規約を開いたかどうかは判定せず、
-    「読みました」を本人の申し出として扱います。
-    """
-
-    def __init__(self, app: "App", origin: discord.Interaction, proceed: Proceed):
-        """画面を作ります(引数は PrivateView と同じです)。公開ページの URL があれば、読むボタンをリンクにします。"""
-        super().__init__(app, origin, proceed)
-        if app.config.terms_url:
-            self.remove_item(self.read_here)
-            self.add_item(ui.Button(label="利用規約を読む", emoji="📄", url=app.config.terms_url, row=0))
-
-    @ui.button(label="利用規約を読む", style=discord.ButtonStyle.primary, emoji="📄", row=0)
-    async def read_here(self, interaction: discord.Interaction, button: ui.Button):
-        """公開ページがないときに、規約の全文を Discord の中で、本人にだけ見せます。"""
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        for page in self.app.manual.terms_pages():
-            await interaction.followup.send(page, ephemeral=True, suppress_embeds=True,
-                                            allowed_mentions=discord.AllowedMentions.none())
-
-    @ui.button(label="読みました", style=discord.ButtonStyle.success, row=1)
-    async def done(self, interaction: discord.Interaction, button: ui.Button):
-        """条件を確かめる画面に進みます。読んでいる間に投稿を止められていたら、その理由を出します。"""
-        result = await self.app.gate.check(self.user_id)
-        if result.kind == "consent":
-            await show_consent(self.app, interaction, result, self.proceed, update=True)
-        else:
-            await pass_gate(self.app, interaction, self.proceed)
-        self.stop()
-
-
 class ConsentView(PrivateView):
-    """2画面目です。「同意して投稿へ進む」「やめる」と、公開ページへのリンクを出します。"""
+    """同意(または変更の確認)のボタンと「やめる」を出します。必要なときは、公開ページへのリンクも出します。"""
 
-    def __init__(self, app: "App", origin: discord.Interaction, rev: int, changed: bool, proceed: Proceed):
+    def __init__(self, app: "App", origin: discord.Interaction, rev: int, changed: bool, proceed: Proceed,
+                 links: bool = True):
         """同意画面のボタンを作ります。
 
         Args:
@@ -183,17 +156,18 @@ class ConsentView(PrivateView):
             rev: 見せている設定の版です。
             changed: 設定変更の確認なら True です(ボタンの文を変えます)。
             proceed: 同意の後に続ける処理です。
+            links: 公開ページへのリンクのボタンを出すかどうかです(DM で送ったときは出しません)。
         """
         super().__init__(app, origin, proceed)
         self.rev = rev
-        self.agree.label = "確認して投稿へ進む" if changed else "同意して投稿へ進む"
+        self.agree.label = "確認して投稿へ進む" if changed else "利用規約を読みました"
         cfg = app.config
         for label, url in (("利用規約", cfg.terms_url), ("プライバシーポリシー", cfg.privacy_url),
                            ("くわしい使い方", cfg.manual_url)):
-            if url:
+            if url and links:
                 self.add_item(ui.Button(label=label, url=url, row=2))
 
-    @ui.button(label="同意して投稿へ進む", style=discord.ButtonStyle.primary, row=1)
+    @ui.button(label="利用規約を読みました", style=discord.ButtonStyle.primary, row=1)
     async def agree(self, interaction: discord.Interaction, button: ui.Button):
         """同意を記録して、投稿へ進みます。見ている間に設定が変わっていたら、新しい内容を見せ直します。"""
         if not await self.app.consent.agree(self.user_id, self.rev):

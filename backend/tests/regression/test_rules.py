@@ -66,7 +66,8 @@ async def test_full_text_is_shown_by_the_button_and_before_consent(world):
     await PostButtonView(world).rules_button.callback(ia)
     assert "全文はこちら" in ia.text and ia.all_private()
     state = await world.consent.state(77)
-    embeds = await world.consent.embeds(77, state)
+    assert len(await world.consent.embeds(77, state)) == 1                                    # DM で送れたら、画面には重ねない
+    embeds = await world.consent.embeds(77, state, guided=False)
     assert "完全な匿名ではありません" in embeds[0].description                                 # Bot の説明が先。管理者は消せない
     assert embeds[1].description == "全文はこちら" and "管理者が書いた" in embeds[1].title
 
