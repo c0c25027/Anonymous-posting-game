@@ -82,7 +82,7 @@ async def show_consent(app: "App", interaction: discord.Interaction, result: "Ga
     """同意画面(または設定変更の確認画面)を、本人にだけ見せます。
 
     はじめての人には、利用規約などの URL を DM で送り、公開の条件と「利用規約を読みました」のボタンを出します。
-    DM を送れないときは、同じ画面にリンクのボタンと、サーバーのルールを出します。
+    公開ページへのリンクのボタンは、この画面にも出します。DM を送れないときは、サーバーのルールも出します。
 
     Args:
         app: App です。
@@ -101,7 +101,7 @@ async def show_consent(app: "App", interaction: discord.Interaction, result: "Ga
         guided = app.consent.guided(interaction.user.id)
     else:
         guided = await app.consent.send_guide(interaction.user)
-    view = ConsentView(app, interaction, result.consent.rev, not first, proceed, links=not first or not guided)
+    view = ConsentView(app, interaction, result.consent.rev, not first, proceed)
     embeds = await app.consent.embeds(interaction.user.id, result.consent, guided)
     if update:
         await interaction.response.edit_message(embeds=embeds, view=view)
@@ -144,10 +144,9 @@ class PrivateView(ui.View):
 
 
 class ConsentView(PrivateView):
-    """同意(または変更の確認)のボタンと「やめる」を出します。必要なときは、公開ページへのリンクも出します。"""
+    """同意(または変更の確認)のボタンと「やめる」、公開ページへのリンクのボタンを出します。"""
 
-    def __init__(self, app: "App", origin: discord.Interaction, rev: int, changed: bool, proceed: Proceed,
-                 links: bool = True):
+    def __init__(self, app: "App", origin: discord.Interaction, rev: int, changed: bool, proceed: Proceed):
         """同意画面のボタンを作ります。
 
         Args:
@@ -156,7 +155,6 @@ class ConsentView(PrivateView):
             rev: 見せている設定の版です。
             changed: 設定変更の確認なら True です(ボタンの文を変えます)。
             proceed: 同意の後に続ける処理です。
-            links: 公開ページへのリンクのボタンを出すかどうかです(DM で送ったときは出しません)。
         """
         super().__init__(app, origin, proceed)
         self.rev = rev
@@ -164,7 +162,7 @@ class ConsentView(PrivateView):
         cfg = app.config
         for label, url in (("利用規約", cfg.terms_url), ("プライバシーポリシー", cfg.privacy_url),
                            ("くわしい使い方", cfg.manual_url)):
-            if url and links:
+            if url:
                 self.add_item(ui.Button(label=label, url=url, row=2))
 
     @ui.button(label="利用規約を読みました", style=discord.ButtonStyle.primary, row=1)

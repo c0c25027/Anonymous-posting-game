@@ -270,7 +270,8 @@ async def test_existing_posts_are_mentioned_only_to_people_who_have_them(strict_
 async def test_links_are_shown_only_when_configured(strict_world):
     app = strict_world
     app.config = replace(app.config, terms_url="https://example.com/t", privacy_url="https://example.com/p")
-    assert len(consent_view(await read_terms(app)).children) == 2          # DM で送れたときは、リンクを重ねない
+    assert [c.url for c in consent_view(await read_terms(app)).children[2:4]] == [
+        "https://example.com/t", "https://example.com/p"]                  # DM で送れたときも、画面から開ける
     closed = UiInteraction(UID)
     closed.dm_closed = True
     app.consent._guided.clear()
