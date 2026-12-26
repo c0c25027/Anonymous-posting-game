@@ -164,7 +164,7 @@ class ConsentService:
             title="📝 投稿の前に", color=discord.Color.dark_blue(),
             description="**この掲示板は、完全な匿名ではありません。** ふだんは名前が出ませんが、"
                         "開示されるかもしれない緊張感も楽しむ場所です。\n\n"
-                        + ("📩 **利用規約の URL を DM に送りました。** 読んで、次の内容を確かめてください。" if guided
+                        + ("📩 **利用規約の URL を DM に送りました。** 下のボタンからも開けます。読んで、次の内容を確かめてください。" if guided
                            else "⚠️ **DM を送れませんでした。** 下のボタンから利用規約を開いて、次の内容を確かめてください。"))
         weekly = (f"・週次の抽選で選ばれたとき（{cond.weekly_label}）。投稿の本文も載ります\n" if cond.weekly
                   else "・週次の抽選は、今は行っていません\n")
