@@ -111,4 +111,4 @@ jobs:
         # .dockerignore の例外(!docs/user-manual.md・!docs/terms.md)が効いていないと、「読み込めませんでした」になります。
         run: |
           docker run --rm --read-only --tmpfs /tmp --entrypoint python anonymous-post-bot:ci \
-            -c "from pathlib import Path; t = Path('user-manual.md').read_text(encoding='utf-8'); assert '{{reaction_threshold}}' in t and '手順2 利用規約を読む' in t; r = Path('terms.md').read_text(encoding='utf-8'); assert '責任の範囲' in r; print('documents ok', len(t), len(r))"
+            -c "from pathlib import Path; t = Path('user-manual.md').read_text(encoding='utf-8'); assert '{{reaction_threshold}}' in t and '手順2 DM で利用規約を読む' in t; r = Path('terms.md').read_text(encoding='utf-8'); assert '責任の範囲' in r; print('documents ok', len(t), len(r))"
