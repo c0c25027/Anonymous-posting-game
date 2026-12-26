@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import types
 
+import discord
+
 
 class UiInteraction:
     """応答・追加の返信・入力画面・画面の書き換えを記録するインタラクションです。
@@ -11,11 +13,15 @@ class UiInteraction:
         messages: send_message / followup.send の内容です(content と引数の組)。
         modal: 開いた入力画面です。
         edits: 画面の書き換えの内容です。
+        dms: 本人の DM に送った内容です。
+        dm_closed: True にすると、DM を受け取らない人になります。
     """
 
     def __init__(self, user_id: int, guild_id: int = 555, app=None):
         """操作する人と、サーバーを指定します。"""
-        self.user = types.SimpleNamespace(id=user_id)
+        self.user = types.SimpleNamespace(id=user_id, send=self._dm)
+        self.dms: list[tuple[str | None, dict]] = []
+        self.dm_closed = False
         self.guild_id, self.client = guild_id, types.SimpleNamespace(app=app)
         self.messages: list[tuple[str | None, dict]] = []
         self.modal = None
@@ -51,6 +57,11 @@ class UiInteraction:
     async def _follow(self, content=None, **kw):
         assert self._done, "最初の応答の前に、追加の返信をしています"
         self.messages.append((content, kw))
+
+    async def _dm(self, content=None, **kw):
+        if self.dm_closed:
+            raise discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "cannot send")
+        self.dms.append((content, kw))
 
     async def edit_original_response(self, **kw):
         """最初に出した画面を書き換えます。"""

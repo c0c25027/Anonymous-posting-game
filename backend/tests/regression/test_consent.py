@@ -27,20 +27,15 @@ def consent_view(ia):
 
 
 async def read_terms(app, uid=UID):
-    """投稿ボタンを押し、はじめての人なら「読みました」まで進んで、条件を確かめる画面を返します。"""
-    ia = await press_post(app, uid)
-    if any("読みました" in (getattr(c, "label", "") or "") for c in consent_view(ia).children):
-        press = UiInteraction(uid)
-        await button(consent_view(ia), "読みました").callback(press)
-        press.messages.append((None, {**press.edits[-1], "ephemeral": True}))
-        return press
-    return ia
+    """投稿ボタンを押して、本人にだけ出る同意(または確認)の画面を返します。"""
+    return await press_post(app, uid)
 
 
 async def agree(app, uid=UID):
     ia = await read_terms(app, uid)
     press = UiInteraction(uid)
-    await button(consent_view(ia), "進む").callback(press)
+    view = consent_view(ia)
+    await view.children[0].callback(press)
     return press
 
 
@@ -50,38 +45,45 @@ async def set_threshold(app, count):
     return ia
 
 
-async def test_first_post_guides_to_the_terms_before_asking_for_consent(strict_world):
-    ia = await press_post(strict_world)
-    assert ia.modal is None and ia.all_private() and "利用規約を読んでください" in ia.text
-    assert "完全な匿名ではありません" in ia.text and terms_date() in ia.text        # 大事なことは、規約を開かなくても読める
-    assert [c.label for c in consent_view(ia).children] == ["利用規約を読む", "読みました", "やめる"]
-    press = UiInteraction(UID)
-    await button(consent_view(ia), "読みました").callback(press)
-    assert press.modal is None and press.messages == [] and "投稿の前に" in press.text   # 同じ画面を書き換えて進む
-    assert [c.label for c in press.edits[-1]["view"].children] == ["同意して投稿へ進む", "やめる"]
-    assert await strict_world.repos.consents.get(UID) is None                      # 読んだだけでは、同意にならない
+async def test_first_post_sends_the_links_by_dm_and_asks_once(strict_world):
+    app = strict_world
+    ia = await press_post(app)
+    assert ia.modal is None and ia.all_private() and "完全な匿名ではありません" in ia.text   # 大事なことは、画面でも読める
+    assert [c.label for c in consent_view(ia).children] == ["利用規約を読みました", "やめる"]
+    assert len(ia.dms) == 1 and "DM に送りました" in ia.text
+    for url in ("terms.html", "user.html", "privacy.html"):
+        assert url in ia.dms[0][0], url
+    assert "# 利用規約" not in ia.text + ia.dms[0][0]                       # 全文は送らない
+    assert await app.repos.consents.get(UID) is None                       # DM を送っただけでは、同意にならない
+    again = await press_post(app)
+    assert again.dms == [] and "DM に送りました" in again.text              # 連打しても、DM は増えない
 
 
-async def test_terms_are_shown_in_discord_when_there_is_no_public_page(strict_world):
+async def test_configured_urls_are_sent(strict_world):
+    app = strict_world
+    app.consent.config = app.config = replace(app.config, terms_url="https://example.com/t")
+    assert "<https://example.com/t>" in (await press_post(app)).dms[0][0]
+
+
+async def test_server_rules_are_sent_by_dm_only_when_they_exist(strict_world):
+    app = strict_world
+    assert len((await press_post(app, 7002)).dms) == 1
+    assert await app.rules.save(ADMIN, "短い決まり", "くわしい決まりです")
+    ia = await press_post(app, 7003)
+    assert len(ia.dms) == 2 and "くわしい決まり" in ia.dms[1][1]["embed"].description
+    assert "くわしい決まり" not in ia.text
+
+
+async def test_closed_dm_falls_back_to_the_private_screen(strict_world):
+    app = strict_world
+    app.consent.config = app.config = replace(app.config, terms_url="https://example.com/t")
+    assert await app.rules.save(ADMIN, "短い決まり", "くわしい決まりです")
     ia = UiInteraction(UID)
-    await button(consent_view(await press_post(strict_world)), "利用規約を読む").callback(ia)
-    assert ia.all_private() and all(len(text) <= 2000 for text, _ in ia.messages)
-    for phrase in ("# 利用規約", "13歳以上", "第8条（禁止事項）", "責任の範囲", "第16条（連絡方法）"):
-        assert phrase in ia.text, phrase
-    assert "privacy-policy.md" not in ia.text                                      # Discord で開けないリンクは残さない
-
-
-async def test_terms_button_is_a_link_when_the_page_is_public(strict_world):
-    app = strict_world
-    app.config = replace(app.config, terms_url="https://example.com/t")
-    read = button(consent_view(await press_post(app)), "利用規約を読む")
-    assert read.url == "https://example.com/t"
-
-
-async def test_terms_file_that_cannot_be_read_is_reported(strict_world):
-    app = strict_world
-    app.manual.config = replace(app.config, terms_file=app.config.data_dir / "none.md")
-    assert "管理者にお知らせください" in app.manual.terms_pages()[0]
+    ia.dm_closed = True
+    await PostButtonView(app).post_button.callback(ia)
+    assert "DM を送れませんでした" in ia.text and "くわしい決まり" in ia.text
+    assert "https://example.com/t" in [c.url for c in consent_view(ia).children if getattr(c, "url", None)]
+    assert (await press_post(app)).dms                                      # DM を開けたら、次は送る
 
 
 async def test_person_stopped_while_reading_cannot_go_on(strict_world):
@@ -104,7 +106,7 @@ async def test_consent_to_an_older_version_is_asked_again(strict_world):
     app = strict_world
     await agree(app)
     await app.db.execute("UPDATE user_consents SET terms_version = 1")
-    assert "利用規約を読んでください" in (await press_post(app)).text
+    assert "📝 投稿の前に" in (await press_post(app)).text
 
 
 async def test_first_post_shows_conditions_and_opens_the_form_after_agreeing(strict_world):
@@ -114,7 +116,7 @@ async def test_first_post_shows_conditions_and_opens_the_form_after_agreeing(str
         assert phrase in ia.text, phrase
     assert await strict_world.repos.consents.get(UID) is None                      # 見ただけでは記録しない
     press = UiInteraction(UID)
-    await button(consent_view(ia), "同意して投稿へ進む").callback(press)
+    await button(consent_view(ia), "利用規約を読みました").callback(press)
     assert isinstance(press.modal, AnonModal) and ia.edits[-1]["view"] is None
     row = await strict_world.repos.consents.get(UID)
     assert row["withdrawn_at"] is None and "9個" in row["conditions"]             # 同意した内容を残す
@@ -137,13 +139,13 @@ async def test_every_entrance_requires_consent(strict_world):
     bot = types.SimpleNamespace(app=app)
     file = types.SimpleNamespace(filename="a.png", size=1)
     for ia in (await press_post(app), await press_post(app, name="media_button")):
-        assert ia.modal is None and "利用規約を読んでください" in ia.text
+        assert ia.modal is None and "📝 投稿の前に" in ia.text
     ia = UiInteraction(UID)
     await PostCog.anon_post_image.callback(PostCog(bot), ia, file)
-    assert "利用規約を読んでください" in ia.text
+    assert "📝 投稿の前に" in ia.text
     ia = UiInteraction(ADMIN)
     await AdminCog.anon_custom.callback(AdminCog(bot), ia)
-    assert ia.modal is None and "利用規約を読んでください" in ia.text
+    assert ia.modal is None and "📝 投稿の前に" in ia.text
     assert (await app.post.create(UID, "直接")).error == "consent"                 # 入口を通らなくても止まる
     assert await app.repos.posts.count() == 0
 
@@ -183,7 +185,8 @@ async def test_change_while_reading_is_shown_again(strict_world):
     ia = await read_terms(app)
     await set_threshold(app, 4)
     press = UiInteraction(UID)
-    await button(consent_view(ia), "進む").callback(press)
+    view = consent_view(ia)
+    await view.children[0].callback(press)
     assert press.modal is None and "**4個**" in press.text                         # 古い条件への同意は記録しない
     assert await app.repos.consents.get(UID) is None
 
@@ -266,9 +269,13 @@ async def test_existing_posts_are_mentioned_only_to_people_who_have_them(strict_
 
 async def test_links_are_shown_only_when_configured(strict_world):
     app = strict_world
-    assert len(consent_view(await read_terms(app)).children) == 2
     app.config = replace(app.config, terms_url="https://example.com/t", privacy_url="https://example.com/p")
-    assert [c.url for c in consent_view(await read_terms(app)).children[2:]] == [
+    assert len(consent_view(await read_terms(app)).children) == 2          # DM で送れたときは、リンクを重ねない
+    closed = UiInteraction(UID)
+    closed.dm_closed = True
+    app.consent._guided.clear()
+    await PostButtonView(app).post_button.callback(closed)
+    assert [c.url for c in consent_view(closed).children[2:]] == [
         "https://example.com/t", "https://example.com/p"]
 
 

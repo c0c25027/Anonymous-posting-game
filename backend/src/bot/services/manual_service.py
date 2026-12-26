@@ -22,7 +22,6 @@ log = logging.getLogger(__name__)
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 _LOCAL_LINK = re.compile(r"\[([^\]]+)\]\((?!https?:)[^)]+\)")  # ほかの文書へのリンク(Discord では開けません)
 UNAVAILABLE = "ユーザーマニュアルを読み込めませんでした。お手数ですが、管理者にお知らせください。"
-TERMS_UNAVAILABLE = "利用規約を読み込めませんでした。お手数ですが、管理者にお知らせください。"
 
 
 class ManualService:
@@ -53,11 +52,6 @@ class ManualService:
                 log.warning("document could not be read: %s (%s)", path.name, type(e).__name__)
                 return None
         return self._texts[path]
-
-    def terms_pages(self) -> list[str]:
-        """利用規約の全文を、1900字までの塊に分けて返します。読めないときは案内の文だけです。"""
-        text = self._load(self.config.terms_file)
-        return split_text(text.rstrip(), keep_headings=True) if text else [TERMS_UNAVAILABLE]
 
     async def values(self) -> dict[str, str]:
         """本文の `{{名前}}` に差し込む、今の設定値を返します。"""
