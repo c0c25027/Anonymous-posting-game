@@ -6,9 +6,8 @@ from dataclasses import replace
 import pytest
 
 from bot.cogs.admin_cog import AdminCog
-from bot.cogs.post_cog import PostCog
 from bot.services.consent_service import TERMS_VERSION, terms_date
-from bot.ui.views import AdminCustomModal, AnonModal, MediaModal, PostButtonView
+from bot.ui.views import AdminCustomModal, AnonModal, PostButtonView
 from tests.conftest import ROOT
 from tests.interactions import UiInteraction, button
 from tests.regression.test_reaction_v2 import payload
@@ -137,12 +136,8 @@ async def test_nobody_else_can_press_the_button(strict_world):
 async def test_every_entrance_requires_consent(strict_world):
     app = strict_world
     bot = types.SimpleNamespace(app=app)
-    file = types.SimpleNamespace(filename="a.png", size=1)
     for ia in (await press_post(app), await press_post(app, name="media_button")):
         assert ia.modal is None and "📝 投稿の前に" in ia.text
-    ia = UiInteraction(UID)
-    await PostCog.anon_post_image.callback(PostCog(bot), ia, file)
-    assert "📝 投稿の前に" in ia.text
     ia = UiInteraction(ADMIN)
     await AdminCog.anon_custom.callback(AdminCog(bot), ia)
     assert ia.modal is None and "📝 投稿の前に" in ia.text
@@ -153,7 +148,7 @@ async def test_every_entrance_requires_consent(strict_world):
 async def test_forms_show_the_current_conditions(strict_world):
     await agree(strict_world, ADMIN)
     line = await strict_world.condition_line()
-    for modal in (AnonModal(strict_world, line), MediaModal(strict_world, line), AdminCustomModal(strict_world, line)):
+    for modal in (AnonModal(strict_world, line), AdminCustomModal(strict_world, line)):
         assert modal.children[0].content == line and "9個" in line and len(modal.children) <= 5
 
 
@@ -195,7 +190,7 @@ async def test_change_while_writing_returns_the_text(strict_world):
     app = strict_world
     modal = (await agree(app)).modal
     await set_threshold(app, 4)
-    modal.content._value, modal.reply_id._value = "書いた文", ""
+    modal.content._value = "書いた文"
     ia = UiInteraction(UID)
     await modal.on_submit(ia)
     assert "書いた文" in ia.text and ia.all_private() and await app.repos.posts.count() == 0

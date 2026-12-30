@@ -53,7 +53,7 @@ def test_data_is_kept_and_new_columns_get_the_settings_at_migration(config):
     report = M.migrate(db, config.backup_dir)
     after = rows(db, "SELECT post_id,message_id,author_id,timestamp,revealed,deleted FROM posts"), rows(
         db, "SELECT key,value FROM system_state ORDER BY key"), rows(db, "SELECT * FROM faq_entries")
-    assert before == after and (report.from_version, report.to_version) == (3, 4)
+    assert before == after and (report.from_version, report.to_version) == (3, 6)
     assert rows(db, "SELECT DISTINCT reveal_threshold, weekly_ok FROM posts") == [(4, 1)]    # 下限の4に引き上げる
     assert rows(report.backup_path, "SELECT COUNT(*) FROM posts") == [(4,)]
     assert rows(db, "SELECT method FROM reveal_history") == [("force",)]                      # 過去の記録は残す

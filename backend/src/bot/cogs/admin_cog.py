@@ -10,14 +10,13 @@ from discord.ext import commands
 
 from ..config import MIN_REACTION_THRESHOLD
 from ..services.common import get_channel_safe
-from ..services.conditions import weekly_text
 from ..services.restriction_service import PERIODS
+from ..services.server_settings import SLOWMODE_MAX
 from ..ui.views import AdminCustomModal, ConfirmView, PostButtonView, RulesModal, pass_gate
 from ..utils.numbers import parse_number
 
 log = logging.getLogger(__name__)
 WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"]
-APPLIES_TO_NEW = "これから書かれる投稿に使います。投稿者には、次の投稿の前に変更を表示します。"
 
 
 async def post_start_message(app, reason: str = "setup") -> discord.Message | None:
@@ -173,19 +172,10 @@ class AdminCog(commands.Cog):
         """リアクション開示の閾値を変更する。変更の前の投稿には影響しない。"""
         if not await self.app.guard(interaction, "admin", "set_threshold"):
             return
-        if count < MIN_REACTION_THRESHOLD:
-            return await interaction.response.send_message(
-                f"❌ {MIN_REACTION_THRESHOLD} 以上の値を指定してください（少人数で投稿者を暴けないようにするためです）。",
-                ephemeral=True)
-        before = await self.app.reveal.get_threshold()
-        await self.app.repos.settings.set("reaction_threshold", str(count), interaction.user.id)
-        await self.app.repos.audit.log(interaction.user.id, "set_threshold", str(count), "ok")
-        await self.app.changes.record("threshold", "開示に必要なリアクション数（Bot の1個を含む）", f"{before}個",
-                                      f"{count}個", interaction.user.id)
-        await interaction.response.send_message(
-            f"✅ 開示リアクション数を **{count}** に変更しました。{APPLIES_TO_NEW}", ephemeral=True)
+        res = await self.app.server.set_threshold(interaction.user.id, count)
+        await interaction.response.send_message(res.message, ephemeral=True)
 
-    @app_commands.command(name="set_weekly_reveal", description="週次強制開示の設定を変更します (管理者)")
+    @app_commands.command(name="set_weekly_reveal", description="週次開示の設定を変更します (管理者)")
     @app_commands.guild_only()
     @app_commands.describe(enabled="有効にするか", count="開示する投稿数（1以上）",
                            weekday="開示曜日（0=月 1=火 2=水 3=木 4=金 5=土 6=日）",
@@ -195,22 +185,18 @@ class AdminCog(commands.Cog):
         """週次開示の設定を変更する（検証は旧版と同じ）。"""
         if not await self.app.guard(interaction, "admin", "set_weekly_reveal"):
             return
-        for ok, msg in ((count >= 1, "❌ count は 1 以上の値を指定してください。"),
-                        (0 <= weekday <= 6, "❌ weekday は 0〜6 で指定してください。"),
-                        (0 <= hour <= 23, "❌ hour は 0〜23 で指定してください。"),
-                        (0 <= minute <= 59, "❌ minute は 0〜59 で指定してください。")):
-            if not ok:
-                return await interaction.response.send_message(msg, ephemeral=True)
-        before = weekly_text(await self.app.repos.settings.weekly_settings())
-        await self.app.repos.settings.set_weekly(enabled, count, weekday, hour, minute, interaction.user.id)
-        after = weekly_text(await self.app.repos.settings.weekly_settings())
-        await self.app.changes.record("weekly", "週次の抽選による開示", before, after, interaction.user.id)
-        await self.app.repos.audit.log(interaction.user.id, "set_weekly_reveal", None, "ok",
-                                       f"enabled={enabled} count={count} {weekday} {hour}:{minute}")
-        await interaction.response.send_message(
-            (f"✅ 週次強制開示を **有効** に設定しました。\n　毎週 **{WEEKDAYS[weekday]}曜日 {hour:02}:{minute:02} JST** に "
-             f"**{count}件** を開示します。\n" if enabled else "✅ 週次強制開示を **無効** に設定しました。\n") + APPLIES_TO_NEW,
-            ephemeral=True)
+        res = await self.app.server.set_weekly(interaction.user.id, enabled, count, weekday, hour, minute)
+        await interaction.response.send_message(res.message, ephemeral=True)
+
+    @app_commands.command(name="set_slowmode", description="低速モードの秒数を変更します。0 でオフです (管理者)")
+    @app_commands.guild_only()
+    @app_commands.describe(seconds=f"次の投稿まで空ける秒数（0〜{SLOWMODE_MAX}）")
+    async def set_slowmode(self, interaction: discord.Interaction, seconds: int):
+        """低速モードを変更する。"""
+        if not await self.app.guard(interaction, "admin", "set_slowmode"):
+            return
+        res = await self.app.server.set_slowmode(interaction.user.id, seconds)
+        await interaction.response.send_message(res.message, ephemeral=True)
 
     @app_commands.command(name="show_settings", description="現在の Bot 設定を確認します (管理者)")
     @app_commands.guild_only()
@@ -226,10 +212,12 @@ class AdminCog(commands.Cog):
         embed.add_field(name="対象絵文字", value=a.config.target_emoji, inline=True)
         embed.add_field(name="投稿チャンネル ID", value=str(a.config.post_channel_id), inline=False)
         embed.add_field(name="開示チャンネル ID", value=str(a.config.reveal_channel_id), inline=False)
-        embed.add_field(name="週次強制開示", value="有効" if cfg["weekly_reveal_enabled"] else "無効", inline=True)
+        embed.add_field(name="週次開示", value="有効" if cfg["weekly_reveal_enabled"] else "無効", inline=True)
         embed.add_field(name="週次開示スケジュール",
                         value=f"{WEEKDAYS[cfg['weekly_reveal_weekday']]}曜 {cfg['weekly_reveal_hour']:02}:"
                               f"{cfg['weekly_reveal_minute']:02} JST, {cfg['weekly_reveal_count']}件", inline=True)
+        slow = await a.server.slowmode()
+        embed.add_field(name="低速モード", value=f"{slow}秒" if slow else "オフ", inline=True)
         embed.add_field(name="投稿者 ID の保存", value=f"{a.config.retention_days}日", inline=True)
         embed.add_field(name="サーバーのルール", value="あり" if a.rules.exists else "なし", inline=True)
         backups = a.backup.list()

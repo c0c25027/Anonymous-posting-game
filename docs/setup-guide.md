@@ -32,7 +32,7 @@ Discord の画面は更新で変わることがあります。このページと
 1. 左の「Installation」を開き、「Installation Contexts」は「Guild Install」だけを選びます。
 2. 同じ画面の「Install Link」を「None」にして、保存します。
 3. 左の「Bot」を開き、「Public Bot」をオフにします。ほかの人が、別のサーバーへ招待できなくなります。オフにできないときは、「Install Link」が「None」になっているかを確かめてください。
-4. 「Privileged Gateway Intents」の3つは、すべてオフのままにします。この Bot は使いません。
+4. 「Privileged Gateway Intents」の3つは、すべてオフのままにします。この Bot は使いません(Bot への DM の本文は、この設定なしで受け取れます)。
 5. 「Token」の「Reset Token」を押し、出てきたトークンを控えます。もう一度は表示されないので、なくしたら作り直します。
 
 公式の説明: [アプリの設定](https://docs.discord.com/developers/resources/application)と [Bot の追加と公開範囲](https://docs.discord.com/developers/topics/oauth2)(どちらも英語)
@@ -128,7 +128,7 @@ bash scripts/app.sh logs      # 記録を見ます
 
 1. `/setup_anon` で、投稿チャンネルに投稿ボタンを置きます。
 2. `/show_settings` で、公開の条件を確かめます。変えるときは、[管理者マニュアル](admin-manual.md)の「公開の条件を決める」を見てください。
-3. 必要なら `/set_rules` で、サーバーのルールを書きます。
+3. 必要なら `/set_rules` で、サーバーのルールを書きます。使えない言葉は、最初は何も登録していません。必要なら「⚙️ 設定」→「サーバーの設定」→「NG 単語」で登録します。
 4. `/admin_test` で、Bot からの DM が届くかを確かめます。届かないときは、サーバーのメンバーからの DM を許可してください。
 5. 人を招く前に、テスト用のサーバーで、投稿、削除、開示、音声と動画の再生を一度試してください。
 

@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from ..ui.views import POST_MAX_CHARS, MyDataView, pass_gate, post_with_media
+from ..ui.views import MyDataView
 
 log = logging.getLogger(__name__)
 
@@ -35,28 +34,6 @@ class PostCog(commands.Cog):
         res = await self.app.post.delete_own(interaction.user.id, post_number)
         await interaction.followup.send(res.message, ephemeral=True)
 
-    @app_commands.command(name="anon_post_image", description="画像・動画・音声付きで匿名投稿します")
-    @app_commands.guild_only()
-    @app_commands.describe(image="添付するファイル", image2="2つ目（任意）", image3="3つ目（任意）",
-                           content="投稿テキスト（任意・140 文字まで）", reply_id="返信先 No（任意）")
-    async def anon_post_image(self, interaction: discord.Interaction, image: discord.Attachment,
-                              image2: Optional[discord.Attachment] = None,
-                              image3: Optional[discord.Attachment] = None,
-                              content: str = "", reply_id: Optional[str] = None):
-        """添付付きで投稿する（「メディア付き投稿する」ボタンと同じ処理）。同意が必要なら、同意の後に続ける。"""
-        if not await self.app.guard(interaction, None, "post.image"):
-            return
-        if len(content) > POST_MAX_CHARS:
-            return await interaction.response.send_message(f"❌ テキストは {POST_MAX_CHARS} 文字以内で入力してください。",
-                                                           ephemeral=True)
-        attachments = [a for a in (image, image2, image3) if a is not None]
-
-        async def proceed(i: discord.Interaction) -> None:
-            """ファイルを処理して投稿する。"""
-            await i.response.defer(ephemeral=True, thinking=True)
-            await post_with_media(self.app, i, attachments, content.strip(), reply_id or "")
-        await pass_gate(self.app, interaction, proceed)
-
     @app_commands.command(name="my_data", description="自分のデータの確認・同意の取り消し・削除をします")
     @app_commands.guild_only()
     async def my_data(self, interaction: discord.Interaction):
@@ -78,12 +55,26 @@ class PostCog(commands.Cog):
         res = await self.app.reports.submit(interaction.user.id, post_number, reason)
         await interaction.followup.send(res.message, ephemeral=True)
 
+    async def _forget(self, message_id: int) -> None:
+        """Discord の画面で消された投稿を、返信先の一覧から外します。"""
+        row = await self.app.repos.posts.get_by_message(message_id)
+        if row is not None:
+            self.app.recent.remove(int(row["post_id"]))
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent):
+        """まとめて消されたメッセージも、返信先の一覧から外します。"""
+        if payload.channel_id == self.app.config.post_channel_id:
+            for message_id in payload.message_ids:
+                await self._forget(message_id)
+
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent):
-        """最新のボタン付きメッセージが削除されたら、投稿ボタンを再設置する。"""
+        """削除されたメッセージを返信先の一覧から外し、最新のボタン付きなら、投稿ボタンを再設置する。"""
         app = self.app
         if payload.channel_id != app.config.post_channel_id:
             return
+        await self._forget(payload.message_id)
         last = await app.repos.settings.get_int("last_active_message_id", 0)
         if last and payload.message_id == last:
             from .admin_cog import post_start_message

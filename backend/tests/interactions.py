@@ -27,6 +27,7 @@ class UiInteraction:
         self.modal = None
         self.edits: list[dict] = []
         self.deferred: dict | None = None
+        self.deleted_original = False
         self._done = False
         self.response = types.SimpleNamespace(
             is_done=lambda: self._done, send_message=self._respond, send_modal=self._modal,
@@ -62,6 +63,10 @@ class UiInteraction:
         if self.dm_closed:
             raise discord.Forbidden(types.SimpleNamespace(status=403, reason="Forbidden"), "cannot send")
         self.dms.append((content, kw))
+
+    async def delete_original_response(self):
+        """最初に出した画面(考え中の表示)を消します。"""
+        self.deleted_original = True
 
     async def edit_original_response(self, **kw):
         """最初に出した画面を書き換えます。"""

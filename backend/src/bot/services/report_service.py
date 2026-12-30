@@ -40,14 +40,14 @@ class ReportService:
         if author_of(row) == reporter_id:
             return Outcome(False, "⚠️ これはあなたの投稿です。消したいときは「自分の投稿を削除」を使ってください。")
         if await self.reports.exists(number, reporter_id):
-            return Outcome(False, "⚠️ この投稿は既に通報済みです。")
+            return Outcome(False, "⚠️ この投稿は、すでに管理者に知らせています。")
         if await self.reports.count_since(reporter_id, time.time() - RATE_WINDOW) >= RATE_LIMIT:
-            return Outcome(False, "⚠️ 通報が多すぎます。しばらく時間をおいてからお試しください。")
+            return Outcome(False, "⚠️ 短い間に何度も知らせています。しばらく時間をおいてからお試しください。")
         rid = await self.reports.create(number, reporter_id, reason)
         await self.notifier.notify("critical", "新しい通報が届きました",
                                    f"通報 #{rid}（No.{number:04}）。`/report_list` で確認してください。",
                                    event_id=f"report:{rid}")
-        return Outcome(True, "✅ 通報を受け付けました。管理者が確認します。", rid)
+        return Outcome(True, "✅ 匿名Botの管理者に知らせました。管理者が確認します。", rid)
 
     async def list_open(self, actor_id: int) -> Outcome:
         """未対応の通報一覧（Admin以上）。通報者・投稿者の情報は含まない。"""

@@ -163,8 +163,8 @@ class PostRepository:
             採番された post_id。
         """
         res = await self.db.execute(
-            "INSERT INTO posts (message_id, author_id, timestamp, anon_name, state, reveal_threshold, weekly_ok)"
-            " VALUES (?,?,?,?,0,?,?)",
+            "INSERT INTO posts (message_id, author_id, timestamp, anon_name, state, reveal_threshold, weekly_ok,"
+            " show_author) VALUES (?,?,?,?,0,?,?,1)",
             (PENDING_PREFIX + uuid.uuid4().hex, str(author_id), _now(), anon_name, reveal_threshold,
              int(weekly_ok)),
         )
@@ -301,6 +301,18 @@ class PostRepository:
         rows = await self.db.fetchall(
             "SELECT post_id FROM posts WHERE author_id=? AND state=1 ORDER BY post_id", (str(author_id),))
         return [int(r["post_id"]) for r in rows]
+
+    async def last_posted_at(self, author_id: int) -> float | None:
+        """その人が最後に投稿した時刻を返します(削除した投稿も数えます)。なければ None です。"""
+        row = await self.db.fetchone(
+            "SELECT MAX(timestamp) AS t FROM posts WHERE author_id=? AND state=1", (str(author_id),))
+        return row["t"]
+
+    async def own_active(self, author_id: int, limit: int) -> list[sqlite3.Row]:
+        """その人の、削除していない投稿を、新しい順に返します(削除する投稿の一覧に使います)。"""
+        return await self.db.fetchall(
+            "SELECT post_id, timestamp FROM posts WHERE author_id=? AND state=1 AND deleted=0"
+            " ORDER BY post_id DESC LIMIT ?", (str(author_id), limit))
 
     async def forget_author(self, post_id: int) -> None:
         """投稿から、投稿者の ID を消します。投稿そのものは残ります。"""
@@ -941,3 +953,63 @@ class SupportRepository:
         """FAQ を削除する。"""
         res = await self.db.execute("DELETE FROM faq_entries WHERE id=?", (faq_id,))
         return res.rowcount == 1
+
+
+# ---------------------------------------------------------------------------
+class WordRepository:
+    """ng_words。NG 単語と例外の言い回しです。利用者の ID は持ちません。"""
+
+    def __init__(self, db: Database):
+        """データベースを受け取ります。"""
+        self.db = db
+
+    async def all(self) -> list[sqlite3.Row]:
+        """すべての語を、登録した順に返します。"""
+        return await self.db.fetchall("SELECT kind, word, normalized FROM ng_words ORDER BY id")
+
+    async def add(self, kind: str, word: str, normalized: str) -> bool:
+        """1件登録します。同じ語がすでにあれば False です。"""
+        res = await self.db.execute(
+            "INSERT OR IGNORE INTO ng_words (kind, word, normalized, created_at) VALUES (?,?,?,?)",
+            (kind, word, normalized, _now()))
+        return res.rowcount == 1
+
+    async def remove(self, kind: str, normalized: str) -> bool:
+        """1件削除します。削除できたら True です。"""
+        res = await self.db.execute("DELETE FROM ng_words WHERE kind=? AND normalized=?", (kind, normalized))
+        return res.rowcount == 1
+
+
+class UserSettingsRepository:
+    """user_settings。利用者が自分で変えた設定です。変えていない人の行はありません。"""
+
+    _COLUMNS = ("posted_notice", "reply_dm", "dm_forward")
+
+    def __init__(self, db: Database):
+        """データベースを受け取ります。"""
+        self.db = db
+
+    async def get(self, user_id: int) -> sqlite3.Row | None:
+        """その人の行を返します。なければ None です。"""
+        return await self.db.fetchone("SELECT * FROM user_settings WHERE user_id=?", (str(user_id),))
+
+    async def set(self, user_id: int, column: str, value: int | str) -> None:
+        """設定を1つ変えます。column は _COLUMNS のどれかです。"""
+        if column not in self._COLUMNS:
+            raise ValueError(column)
+        await self.db.execute(  # 列名は、上で確かめた内部の定数です
+            f"INSERT INTO user_settings (user_id, {column}, updated_at) VALUES (?,?,?)"  # noqa: S608
+            f" ON CONFLICT(user_id) DO UPDATE SET {column}=excluded.{column}, updated_at=excluded.updated_at",
+            (str(user_id), value, _now()))
+
+    async def delete(self, user_id: int) -> None:
+        """その人の設定を消します。"""
+        await self.db.execute("DELETE FROM user_settings WHERE user_id=?", (str(user_id),))
+
+    async def forget_orphans(self, before: float) -> int:
+        """同意の記録がなく、長く変えていない設定を消します。消した件数を返します。"""
+        res = await self.db.execute(
+            "DELETE FROM user_settings WHERE updated_at < ?"
+            " AND user_id NOT IN (SELECT user_id FROM user_consents)", (before,))
+        return res.rowcount
+
