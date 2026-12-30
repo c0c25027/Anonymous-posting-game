@@ -11,7 +11,7 @@ import time
 from typing import Callable
 
 from ..config import Config
-from ..database.repositories import (AuditRepository, ConsentRepository, PostRepository, ReportRepository,
+from ..database.repositories import (UserSettingsRepository, AuditRepository, ConsentRepository, PostRepository, ReportRepository,
                                      RestrictionRepository, SettingsRepository, SupportRepository)
 from ..utils.logging_setup import log_event
 from ..utils.timeutil import to_jst
@@ -41,6 +41,7 @@ class RetentionService:
             clock: 現在時刻(UNIX 秒)を返す関数です(テストで差し替えます)。
         """
         self.posts, self.reports, self.consents = posts, reports, consents
+        self.user_settings: UserSettingsRepository | None = None  # 利用者の設定(組み立ての後に設定する)
         self.restrictions, self.support, self.audit = restrictions, support, audit
         self.settings, self.notifier, self.config, self._clock = settings, notifier, config, clock
 
@@ -81,6 +82,7 @@ class RetentionService:
             "posts": await self.posts.forget_expired_authors(border),
             "reports": await self.reports.forget_expired_reporters(border),
             "consents": await self.consents.forget_withdrawn(border),
+            "settings": 0 if self.user_settings is None else await self.user_settings.forget_orphans(border),
             "support": await self.support.forget_expired_askers(border),
             "audit": await self.audit.forget_expired_denied(border),
             "restrictions": await self.restrictions.forget_finished(),

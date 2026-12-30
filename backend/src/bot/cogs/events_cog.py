@@ -67,6 +67,7 @@ class EventsCog(commands.Cog):
             app.config.health_file.write_text(str(time.time()))
             await app.backup.run_daily_if_due()
             await app.retention.run_if_due()
+            app.drafts.purge()
         except Exception:
             await self._report_loop_error("maintenance")
 

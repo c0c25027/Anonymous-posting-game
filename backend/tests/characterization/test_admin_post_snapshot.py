@@ -5,7 +5,8 @@
 """
 import discord
 
-from bot.ui.views import AdminCustomModal, AnonModal, MediaModal, PostButtonView
+from bot.services.drafts import PendingPost
+from bot.ui.views import AdminCustomModal, AnonModal, PostButtonView, ReplyNumberModal
 
 
 def label_of(modal, component):
@@ -14,14 +15,17 @@ def label_of(modal, component):
 
 
 async def test_modal_limits_today(world):
-    admin, anon, media = AdminCustomModal(world), AnonModal(world), MediaModal(world)
+    admin, anon = AdminCustomModal(world), AnonModal(world)
     # 【意図的な変更（機能2）】管理者の名前指定投稿だけ、140字から4000字へ緩めた
     assert admin.content.max_length == 4000 and label_of(admin, admin.content) == "内容 (4000文字まで)"
-    assert (admin.custom_name.max_length, admin.reply_id.max_length) == (50, 10)
+    assert admin.custom_name.max_length == 50
     assert (anon.content.max_length, anon.content.required) == (140, True)
     assert label_of(anon, anon.content) == "内容 (140文字まで)"
-    assert (anon.reply_id.max_length, anon.reply_id.required) == (10, False)
-    assert (media.content.max_length, media.content.required) == (140, False)
+    # 【意図的な変更】返信先の番号の欄は、「その他」を選んで送信した後の画面に移した
+    number = ReplyNumberModal(world, PendingPost("")).number
+    assert (number.max_length, number.required) == (10, True)
+    # 【意図的な変更】メディア付き投稿の画面を統合し、添付は任意、本文は必須になった
+    assert (anon.files.required, anon.files.min_values) == (False, 0)
 
 
 async def test_admin_post_embed_is_exactly_this(world):
@@ -48,11 +52,13 @@ async def test_post_buttons_today(world):
     view = PostButtonView(world)
     # 既存の2つ（custom_id・ラベル・絵文字）は凍結。ほかは、意図した追加
     assert [i.custom_id for i in view.children] == ["anon_post_btn", "anon_image_post_btn", "anon_manage_btn",
-                                                    "anon_manual_btn", "anon_rules_btn"]
+                                                    "anon_manual_btn", "anon_rules_btn",
+                                                     "anon_settings_btn"]  # 【意図的な変更】設定のボタンを足した
     labels = {i.custom_id: (i.label, str(i.emoji)) for i in view.children}
     assert labels == {"anon_post_btn": ("匿名投稿する", "📝"), "anon_image_post_btn": ("メディア付き投稿する", "🖼️"),
                       "anon_manage_btn": (None, "📢"), "anon_manual_btn": ("ユーザーマニュアル", "📖"),
-                      "anon_rules_btn": ("サーバーのルール", "📜")}
+                      "anon_rules_btn": ("サーバーのルール", "📜"),
+                      "anon_settings_btn": ("設定", "⚙️")}
     rows = {i.custom_id: i.row for i in view.children}
     assert rows == {"anon_post_btn": 0, "anon_image_post_btn": 0, "anon_manage_btn": 0, "anon_manual_btn": 1,
-                    "anon_rules_btn": 1}
+                    "anon_rules_btn": 1, "anon_settings_btn": 1}

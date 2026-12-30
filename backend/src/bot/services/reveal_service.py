@@ -31,6 +31,7 @@ _STYLE = {
 BODY_LIMIT = 3900
 TRUNCATED_NOTE = "\n…（全文は元の投稿をご覧ください）"
 SCAN_LIMIT = 500  # 記録のない古い開示メッセージを探すときに、さかのぼる件数
+REVEALED_FIELD = "🔍 この投稿は開示されました"
 
 
 @dataclass(frozen=True)
@@ -128,6 +129,8 @@ class RevealService:
                 event_id=f"reveal-failed:{post_id}:{hid}")
             return RevealResult("failed", post_id)
         # ここから先は開示チャンネルへ送信済み。状態を戻すと二重開示になるため、戻さない。
+        if row["show_author"]:
+            await self._mark_original(post_id, msg, user)
         try:
             await self.posts.finish_reveal(post_id, True, previous)
             if hid is not None:
@@ -143,6 +146,51 @@ class RevealService:
             return RevealResult("revealed", post_id)
         log_event(log, logging.INFO, "revealed", post_id=post_id, method=method)
         return RevealResult("revealed", post_id)
+
+    async def _mark_original(self, post_id: int, message: Any, user: Any) -> None:
+        """元の投稿に、開示されたことと投稿者を書き足します。失敗しても、開示は取り消しません。
+
+        Args:
+            post_id: 投稿番号です。
+            message: 元の投稿のメッセージです。
+            user: 投稿者です。ユーザー名は、開示した時点のものになります。
+        """
+        try:
+            if not message.embeds:
+                return
+            embed = message.embeds[0].copy()
+            if any(f.name == REVEALED_FIELD for f in embed.fields):
+                return
+            name = discord.utils.escape_markdown(str(getattr(user, "name", "")))
+            embed.add_field(name=REVEALED_FIELD, value=f"投稿者: {user.mention}（{name}）", inline=False)
+            image = getattr(embed.image, "url", None)
+            for file in getattr(message, "attachments", []):
+                if image and f"/{file.filename}" in image:  # 画像が二重に表示されないように、添付を指し直します
+                    embed.set_image(url=f"attachment://{file.filename}")
+            await message.edit(embed=embed)
+        except Exception as e:
+            log_event(log, logging.WARNING, "reveal mark failed", post_id=post_id, error=type(e).__name__)
+            await self.notifier.notify(
+                "critical", "元の投稿に開示を書き足せませんでした",
+                f"No.{post_id:04} は開示チャンネルに出ています。元の投稿には、投稿者を書き足せませんでした。",
+                event_id=f"reveal-mark-failed:{post_id}")
+
+    async def _mark_recovered(self, post_id: int) -> None:
+        """途中で止まった開示を「開示済み」にしたとき、元の投稿への書き足しも行います。"""
+        async with self.state_lock:
+            row = await self.posts.get(post_id)
+            if row is None or row["deleted"] or not row["show_author"] or not row["author_id"]:
+                return
+            try:
+                channel = await get_channel_safe(self.client, self.config.post_channel_id)
+                if channel is None:
+                    return
+                message = await channel.fetch_message(int(row["message_id"]))
+                user = await self.client.fetch_user(int(row["author_id"]))
+            except Exception as e:
+                log_event(log, logging.WARNING, "reveal mark failed", post_id=post_id, error=type(e).__name__)
+                return
+            await self._mark_original(post_id, message, user)
 
     async def _weekly_body(self, message: Any) -> str | None:
         """週次開示のメッセージに載せる本文を、取得済みの投稿メッセージから取り出す。
@@ -250,6 +298,7 @@ class RevealService:
         await self.audit.log(actor_id, "reveal.recover", f"No.{post_id:04}", "ok",
                              "mark" if already_sent else "retry")
         if already_sent:
+            await self._mark_recovered(post_id)
             return Outcome(True, f"✅ No.{post_id:04} を開示済みにしました。")
         result = await self.reveal(post_id, await self.history.last_method(post_id))
         if result.status == "revealed":

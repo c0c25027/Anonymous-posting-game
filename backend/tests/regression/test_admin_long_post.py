@@ -1,7 +1,7 @@
 """管理者投稿の長文化（機能2）。一般ユーザーの上限は変えず、長文でもボタンの付け替えが同じように動く。"""
 import discord
 
-from bot.ui.views import ADMIN_POST_MAX_CHARS, AdminCustomModal, AnonModal, MediaModal
+from bot.ui.views import ADMIN_POST_MAX_CHARS, AdminCustomModal, AnonModal
 from tests.integration.test_app_and_guard import FakeInteraction
 
 LONG = "あ" * ADMIN_POST_MAX_CHARS
@@ -15,7 +15,6 @@ def modal_with(world, text, name="運営"):
     modal = AdminCustomModal(world)
     modal.custom_name._value = name
     modal.content._value = text
-    modal.reply_id._value = ""
     return modal
 
 
@@ -23,13 +22,12 @@ async def test_limits_are_4000_for_admins_and_140_for_everyone_else(world):
     admin = AdminCustomModal(world)
     assert admin.content.max_length == ADMIN_POST_MAX_CHARS == 4000
     assert AnonModal(world).content.max_length == 140
-    assert MediaModal(world).content.max_length == 140
 
 
 async def test_4000_char_admin_post_is_published_within_discord_embed_limits(world):
     ia = FakeInteraction(1, guild_id=555)
     await modal_with(world, LONG).on_submit(ia)
-    assert ia.sent == ["✅ 名前: 運営 で No.0850 を投稿しました。"]
+    assert ia.sent[0].startswith("✅ 名前: 運営 で No.0850 を投稿しました。\nhttps://")
     emb = last_message(world).embeds[0]
     assert emb.description == LONG
     assert len(emb.description) <= 4096 and len(emb) <= 6000        # Embed の説明・全体の上限（discord.py のソース）

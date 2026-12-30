@@ -128,11 +128,11 @@ async def test_duplicate_report_and_rate_limit(world):
     pids = [await posted(world, 100 + i) for i in range(7)]
     assert (await world.reports.submit(7, str(pids[0]), "a")).ok
     dup = await world.reports.submit(7, str(pids[0]), "again")
-    assert not dup.ok and "既に通報済み" in dup.message
+    assert not dup.ok and "すでに管理者に知らせています" in dup.message
     for p in pids[1:5]:
         assert (await world.reports.submit(7, str(p), "a")).ok
     blocked = await world.reports.submit(7, str(pids[5]), "a")
-    assert not blocked.ok and "多すぎます" in blocked.message
+    assert not blocked.ok and "何度も知らせています" in blocked.message
     assert (await world.reports.submit(8, str(pids[5]), "a")).ok            # 別の人は影響を受けない
     reports_notes = [n for n in await world.repos.notifs.all() if "通報" in n["title"]]
     assert len(reports_notes) == 6                                           # 通知も増え続けない

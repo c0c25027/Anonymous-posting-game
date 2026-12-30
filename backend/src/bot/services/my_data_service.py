@@ -5,10 +5,11 @@ import logging
 
 from ..config import Config
 from ..database.repositories import (AuditRepository, ConsentRepository, PostRepository, ReportRepository, RestrictionRepository,
-                                     SupportRepository)
+                                     SupportRepository, UserSettingsRepository)
 from ..utils.logging_setup import log_event
 from .common import Outcome
 from .post_service import PostService
+from .user_settings import DM_LABELS
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class MyDataService:
         self.posts, self.consents, self.reports = posts, consents, reports
         self.restrictions, self.support, self.audit = restrictions, support, audit
         self.post_service, self.config = post_service, config
+        self.user_settings: UserSettingsRepository | None = None  # 利用者の設定(組み立ての後に設定する)
 
     async def summary(self, user_id: int) -> str:
         """保存している情報の要約を、本人に見せる文にします。
@@ -47,6 +49,9 @@ class MyDataService:
         text = (f"**開示への同意**: {consent}\n"
                 f"**あなたの ID が残っている投稿**: {count}件（投稿から{self.config.retention_days}日で ID を消します）\n"
                 "**投稿の本文**: Bot のデータベースには保存していません")
+        if self.user_settings is not None and (mine := await self.user_settings.get(user_id)) is not None:
+            text += (f"\n**自分の設定**: 完了メッセージ {'オン' if mine['posted_notice'] else 'オフ'}、"
+                     f"返信の DM {'オン' if mine['reply_dm'] else 'オフ'}、DM の投稿 {DM_LABELS[mine['dm_forward']]}")
         stopped = await self.restrictions.active_for(user_id)
         if stopped is not None:
             text += f"\n**投稿の停止**: <t:{int(stopped['until'])}:f> まで（理由: {stopped['reason']}）"
@@ -82,6 +87,8 @@ class MyDataService:
             return Outcome(False, f"⚠️ {done}件の投稿を削除しましたが、{failed}件は Discord 上の表示を消せませんでした。"
                                   "しばらく経ってから、もう一度お試しください。同意の記録は残しています。")
         await self.consents.delete(user_id)
+        if self.user_settings is not None:
+            await self.user_settings.delete(user_id)
         text = f"✅ {done}件の投稿を削除し、あなたの ID と同意の記録を消しました。"
         if await self.restrictions.active_for(user_id) is not None:
             text += "投稿の停止の記録だけは、期限まで残ります。"
