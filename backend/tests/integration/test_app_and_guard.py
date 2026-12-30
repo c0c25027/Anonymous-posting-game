@@ -63,10 +63,9 @@ async def test_guild_resolved_from_post_channel(world):
 async def test_anon_modal_posts_and_replies_with_v1_text(world):
     modal = AnonModal(world)
     modal.content._value = "こんにちは"
-    modal.reply_id._value = ""
     ia = FakeInteraction(10, guild_id=555)
     await modal.on_submit(ia)
-    assert ia.sent == ["✅ No.0850 投稿が完了しました。"]
+    assert ia.sent[0].startswith("✅ No.0850 投稿が完了しました。\nhttps://")  # 投稿へのリンクを付けます
     world.fake.post.fail_send = RuntimeError("x")
     ia2 = FakeInteraction(10, guild_id=555)
     await modal.on_submit(ia2)

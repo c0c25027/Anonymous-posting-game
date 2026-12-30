@@ -280,11 +280,43 @@ def _migration_0004(con: sqlite3.Connection) -> None:
     con.execute("DELETE FROM media_sessions")
 
 
+def _migration_0005(con: sqlite3.Connection) -> None:
+    """NG 単語と例外の言い回しの表を追加します。既存の表には触れません。はじめは空です。"""
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS ng_words (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL CHECK (kind IN ('ng','allow')),
+            word TEXT NOT NULL,
+            normalized TEXT NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE (kind, normalized)
+        )""")
+
+
+def _migration_0006(con: sqlite3.Connection) -> None:
+    """利用者の設定の表と、「開示されたら元の投稿に名前を書き足すか」の列を追加します。
+
+    列の初期値は 0 です。移行の前の投稿は、新しい規約に同意する前のものなので、書き足しません。
+    """
+    if "show_author" not in _columns(con, "posts"):
+        con.execute("ALTER TABLE posts ADD COLUMN show_author INTEGER NOT NULL DEFAULT 0")
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS user_settings (
+            user_id TEXT PRIMARY KEY,
+            posted_notice INTEGER NOT NULL DEFAULT 1,
+            reply_dm INTEGER NOT NULL DEFAULT 1,
+            dm_forward TEXT NOT NULL DEFAULT 'off' CHECK (dm_forward IN ('off','confirm','immediate')),
+            updated_at REAL NOT NULL
+        )""")
+
+
 MIGRATIONS = (
     (1, "v2_baseline", _migration_0001),
     (2, "weekly_digest_opt", _migration_0002),
     (3, "support_and_faq", _migration_0003),
     (4, "consent_and_retention", _migration_0004),
+    (5, "ng_words", _migration_0005),
+    (6, "user_settings", _migration_0006),
 )
 LATEST_VERSION = MIGRATIONS[-1][0]
 

@@ -18,6 +18,9 @@ from .common import Outcome, get_channel_safe
 from .conditions import ConditionsReader
 from ..utils.numbers import parse_number
 from .media_service import PreparedMedia
+from .recent_posts import RecentPosts
+from .guild_assets import GuildAssets
+from .word_filter import NG_MESSAGE, WordFilter
 from .notification_service import NotificationService
 
 if TYPE_CHECKING:
@@ -32,12 +35,17 @@ class PostResult:
 
     error は 'channel' / 'send' / 'too_large' / 'db' か、投稿してよいかの判定の結果
     （'restricted' / 'rate' / 'consent'）。message は、本人に見せる文（あるときだけ）。
+    reply_missed は、指定した返信先が見つからず、返信なしで投稿したときに True。
+    url は、投稿したメッセージへのリンク。
     """
 
     ok: bool
     post_id: int | None = None
     error: str | None = None
     message: str = ""
+    reply_missed: bool = False
+    url: str = ""
+    reply_to: int | None = None  # 返信にできた投稿の番号です
 
 
 class PostService:
@@ -46,7 +54,8 @@ class PostService:
     def __init__(self, posts: PostRepository, settings: SettingsRepository, audit: AuditRepository,
                  notifier: NotificationService, client: Any, config: Config, names: NameProvider,
                  view_factory: Callable[[], discord.ui.View], gate: "PostGate",
-                 conditions: ConditionsReader, state_lock: asyncio.Lock | None = None):
+                 conditions: ConditionsReader, state_lock: asyncio.Lock | None = None,
+                 recent: RecentPosts | None = None):
         """初期化。
 
         Args:
@@ -70,6 +79,11 @@ class PostService:
         self.on_deleted: Callable[[int, int], Awaitable[bool]] | None = None
         # 投稿ボタンのあるメッセージが新しくなったときに呼ぶ処理（ルールの置き直し）
         self.on_posted: Callable[[], None] | None = None
+        self.recent = recent if recent is not None else RecentPosts()  # 返信先の一覧です
+        self.words: WordFilter | None = None  # NG 単語の判定(組み立ての後に設定する)
+        self.assets: GuildAssets | None = None  # サーバーの絵文字とスタンプ(組み立ての後に設定する)
+        # 匿名の返信ができたときに呼ぶ処理(返信された番号、返信の URL、返信した人)
+        self.on_reply: Callable[[int, str, int], None] | None = None
 
     async def _resolve_reply(self, channel: Any, reply_str: str) -> Any | None:
         """返信先番号からメッセージを取得する。不正・削除済み・取得失敗は None（通常投稿になる、v1と同じ）。"""
@@ -86,7 +100,8 @@ class PostService:
 
     async def create(self, user_id: int, content: str, reply_str: str = "", *,
                      anon_name: str | None = None, color: discord.Color | None = None,
-                     media: list[PreparedMedia] | None = None) -> PostResult:
+                     media: list[PreparedMedia] | None = None,
+                     sticker_ids: list[int] | None = None) -> PostResult:
         """匿名投稿を作成する。
 
         流れ: 仮採番 → Embed（番号入り）を1回で送信 → message_id 確定 → 直前メッセージのボタン除去
@@ -99,6 +114,7 @@ class PostService:
             anon_name: 表示名。省略時は names.csv から抽選。
             color: Embed の色（既定 dark_blue、管理者名前指定は gold）。
             media: 添付（再アップロードされる）。
+            sticker_ids: 付けるスタンプの ID（このサーバーのものだけが使える）。
 
         投稿の前に、停止・連投・同意を必ず確かめる（入口の画面を開いた後で設定が変わった場合に備える）。
 
@@ -110,13 +126,19 @@ class PostService:
             return PostResult(False, error=allowed.kind, message=allowed.message)
         result = PostResult(False, error="send")
         try:
+            if self.words is not None and await self.words.blocks(content):
+                return PostResult(False, error="ng", message=NG_MESSAGE)
             async with self._lock:
-                result = await self._create_locked(user_id, content, reply_str, anon_name, color, media or [])
+                result = await self._create_locked(user_id, content, reply_str, anon_name, color, media or [],
+                                                   sticker_ids or [])
         finally:
+            self.gate.leave(user_id)
             if not result.ok:
                 self.gate.uncount(user_id)
         if result.ok:
             self._notify_posted()
+            if anon_name is None and result.reply_to is not None and self.on_reply is not None:
+                self.on_reply(result.reply_to, result.url, user_id)
         return result
 
     def _notify_posted(self) -> None:
@@ -127,7 +149,7 @@ class PostService:
             except Exception:
                 log.exception("on_posted failed")
 
-    async def _create_locked(self, user_id, content, reply_str, anon_name, color, media) -> PostResult:
+    async def _create_locked(self, user_id, content, reply_str, anon_name, color, media, sticker_ids) -> PostResult:
         """採番から確定までを、ほかの投稿と重ならないように行う（引数は create と同じ）。"""
         channel = await get_channel_safe(self.client, self.config.post_channel_id)
         if channel is None:
@@ -138,7 +160,9 @@ class PostService:
         cond = await self.conditions.read()  # 投稿した時点の条件を保存し、後から設定が変わっても使う
         post_id = await self.posts.allocate(user_id, name, cond.threshold, cond.weekly)
 
-        embed = discord.Embed(description=content, color=color or discord.Color.dark_blue(),
+        shown = self.assets.expand(content) if self.assets else content
+        stickers = self.assets.stickers(sticker_ids) if self.assets and sticker_ids else []
+        embed = discord.Embed(description=shown, color=color or discord.Color.dark_blue(),
                               timestamp=datetime.datetime.now(datetime.timezone.utc))
         embed.set_author(name=f"No.{post_id:04}  {name}")
         embed.set_footer(text="下のボタンから投稿できます")
@@ -151,6 +175,8 @@ class PostService:
             kwargs: dict[str, Any] = {"embed": embed, "view": self.view_factory()}
             if files:
                 kwargs["files"] = files
+            if stickers:
+                kwargs["stickers"] = stickers
             sent = await (reply_msg.reply(**kwargs) if reply_msg else channel.send(**kwargs))
         except Exception as e:
             await self.posts.abort_allocation(post_id)
@@ -158,6 +184,9 @@ class PostService:
             if getattr(e, "status", None) == 413:
                 return PostResult(False, error="too_large",
                                   message="❌ ファイルが大きすぎて、Discord に受け付けられませんでした。")
+            if stickers:
+                return PostResult(False, error="send",
+                                  message="❌ 送れませんでした。スタンプを外して、もう一度試してください。")
             return PostResult(False, error="send")
         finally:
             for f in files:
@@ -183,6 +212,7 @@ class PostService:
                                            getattr(att, "id", None))
             except Exception:
                 log.exception("failed to record media")
+        self.recent.add(post_id, content, bool(media))
         await self._detach_previous(channel, sent.id)
         await self.settings.set("last_active_message_id", str(sent.id))
         try:
@@ -195,7 +225,9 @@ class PostService:
                 "`.env` の `TARGET_EMOJI` と、投稿チャンネルの「リアクションの追加」の権限を確かめてください。",
                 event_id=f"reaction-failed:{self.config.target_emoji}")
         log_event(log, logging.INFO, "post created", post_id=post_id, media=len(media))
-        return PostResult(True, post_id)
+        return PostResult(True, post_id, reply_missed=bool(reply_str.strip()) and reply_msg is None,
+                          url=getattr(sent, "jump_url", ""),
+                          reply_to=parse_number(reply_str) if reply_msg is not None else None)
 
     async def post_system_message(self, embed: discord.Embed) -> bool:
         """運営からのシステムメッセージを、投稿チャンネルへ出す（匿名投稿とは別の扱い）。
@@ -227,39 +259,56 @@ class PostService:
 
     async def _detach_previous(self, channel: Any, new_id: int) -> None:
         """直前のアクティブメッセージからボタンとフッターを除去する（失敗しても投稿は成功扱い）。"""
-        last = await self.settings.get_int("last_active_message_id", 0)
-        if not last or last == new_id:
-            return
-        try:
-            old = await channel.fetch_message(last)
-            if old.embeds:
-                emb = old.embeds[0].copy()
-                emb.set_footer(text=None)
-                await old.edit(view=None, embed=emb)
-        except discord.NotFound:
-            pass
-        except Exception as e:
-            log_event(log, logging.WARNING, "detach previous failed", error=type(e).__name__)
+        async with self.state_lock:  # 開示の書き足しと、同じメッセージを同時に書き換えないようにします
+            last = await self.settings.get_int("last_active_message_id", 0)
+            if not last or last == new_id:
+                return
+            try:
+                old = await channel.fetch_message(last)
+                if old.embeds:
+                    emb = old.embeds[0].copy()
+                    emb.set_footer(text=None)
+                    await old.edit(view=None, embed=emb)
+            except discord.NotFound:
+                pass
+            except Exception as e:
+                log_event(log, logging.WARNING, "detach previous failed", error=type(e).__name__)
+
+    async def check_own(self, user_id: int, post_number: str) -> tuple[int, str]:
+        """本人がその投稿を削除できるかを調べる。何も変えない。
+
+        Args:
+            user_id: 削除しようとしている人。
+            post_number: 投稿番号(入力されたままの文字列)。
+
+        Returns:
+            (投稿番号, 削除できない理由)。削除できるときは、理由は空文字。
+        """
+        number = parse_number(post_number)
+        if number is None:
+            return 0, "❌ 番号は数字で入力してください。"
+        row = await self.posts.get(number)
+        if not row:
+            return number, "❌ その番号の投稿データが存在しません。"
+        author = author_of(row)
+        if author is None:
+            return number, (f"⚠️ No.{number:04} は、投稿者の ID を消した後なので、本人かどうかを確かめられません。"
+                            "消したいときは、通報から管理者にお知らせください。")
+        if author != user_id:
+            return number, "❌ 他人の投稿は削除できません。"
+        if row["deleted"]:
+            return number, "⚠️ その投稿は既に削除されています。"
+        return number, ""
 
     async def delete_own(self, user_id: int, post_number: str) -> Outcome:
         """投稿者本人による削除。メッセージは残し、本文・画像・添付を置き換える（v1と同じ文言）。
 
         すでに開示されていた投稿では、開示チャンネルの表示も消す。
         """
-        number = parse_number(post_number)
-        if number is None:
-            return Outcome(False, "❌ 番号は数字で入力してください。")
+        number, error = await self.check_own(user_id, post_number)
+        if error:
+            return Outcome(False, error)
         row = await self.posts.get(number)
-        if not row:
-            return Outcome(False, "❌ その番号の投稿データが存在しません。")
-        author = author_of(row)
-        if author is None:
-            return Outcome(False, f"⚠️ No.{number:04} は、投稿者の ID を消した後なので、本人かどうかを確かめられません。"
-                                  "消したいときは、通報から管理者にお知らせください。")
-        if author != user_id:
-            return Outcome(False, "❌ 他人の投稿は削除できません。")
-        if row["deleted"]:
-            return Outcome(False, "⚠️ その投稿は既に削除されています。")
         ok, note = await self._delete(row["post_id"], "📝 *この投稿は投稿者によって削除されました*")
         if not ok:
             return Outcome(False, "❌ エラーが発生しました。しばらく経ってから再試行してください。")
@@ -312,6 +361,7 @@ class PostService:
             if row is None or await self._mask_message(row, text):
                 return False, ""
             await self.posts.mark_deleted(post_id)
+            self.recent.remove(post_id)
             if self.on_deleted is None or await self.on_deleted(post_id, int(row["message_id"])):
                 return True, ""
         await self.notifier.notify(

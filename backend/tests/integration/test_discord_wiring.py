@@ -12,9 +12,9 @@ from bot.ui.views import PostButtonView
 
 EXPECTED = {
     "admin_add", "admin_remove", "admin_list", "admin_notify", "admin_test",
-    "setup_anon", "anon_custom", "reset_count", "set_threshold", "set_weekly_reveal", "set_rules", "show_settings",
+    "setup_anon", "anon_custom", "reset_count", "set_threshold", "set_weekly_reveal", "set_slowmode", "set_rules", "show_settings",
     "post_stop", "post_resume", "post_stop_list", "reveal_recover", "backup_now", "report_list", "report_resolve", "report_reporter",
-    "delete_post", "anon_post_image", "report", "my_data",
+    "delete_post", "report", "my_data",
 }
 
 
@@ -44,8 +44,8 @@ async def test_post_button_view_is_persistent_with_v1_custom_ids(world):
     assert view.is_persistent()
     ids = {item.custom_id for item in view.children}
     assert {"anon_post_btn", "anon_image_post_btn"} <= ids         # 既存メッセージのボタンが動き続ける
-    assert ids == {"anon_post_btn", "anon_image_post_btn", "anon_manage_btn", "anon_manual_btn", "anon_rules_btn"}
-    assert {i.custom_id for i in PostButtonView.for_message(world).children} == ids - {"anon_rules_btn"}  # ルールがないとき
+    assert ids == {"anon_post_btn", "anon_image_post_btn", "anon_manage_btn", "anon_manual_btn", "anon_rules_btn", "anon_settings_btn"}
+    assert {i.custom_id for i in PostButtonView.for_message(world).children} == ids - {"anon_rules_btn", "anon_image_post_btn"}  # ルールがないとき
 
 
 async def test_events_cog_loops_start_and_stop(world):
@@ -70,3 +70,14 @@ async def test_close_is_safe_when_startup_failed_before_app_exists(world):
     import main
     b = main.AnonBot(world.config)
     await b.close()
+
+
+async def test_context_menus_register_as_guild_only_message_commands():
+    """右クリックのメニューが、サーバー内だけのメッセージコマンドとして登録できます。"""
+    from bot.cogs.menu_cog import MENUS, MenuCog
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    await bot.add_cog(MenuCog(bot))
+    menus = bot.tree.get_commands(type=discord.AppCommandType.message)
+    assert [m.name for m in menus] == [name for name, _ in MENUS]
+    assert all(m.to_dict(bot.tree)["contexts"] == [0] or m.guild_only for m in menus)
+    await bot.close()

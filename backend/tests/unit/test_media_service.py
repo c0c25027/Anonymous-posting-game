@@ -7,7 +7,7 @@ import pytest
 
 from bot.services.av_tool import AvTool, ToolMissing
 from bot.services.media_service import media_error_text
-from bot.ui.views import MediaModal
+from bot.ui.views import AnonModal
 from bot.utils.logging_setup import JsonFormatter, quiet_noisy_loggers
 from tests.interactions import UiInteraction
 from tests.media_files import AUDIO, HAS_FFMPEG, SECRETS, VIDEO, attachment, image_bytes, make_av, probe
@@ -16,9 +16,9 @@ NAME = "yamada_taro_2026"
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg がありません")
 
 
-async def submit(world, files, text="", uid=10):
-    modal = MediaModal(world)
-    modal.files._values, modal.content._value, modal.reply_id._value = files, text, ""
+async def submit(world, files, text="本文", uid=10):
+    modal = AnonModal(world)
+    modal.files._values, modal.content._value = files, text
     ia = UiInteraction(uid)
     await modal.on_submit(ia)
     assert ia.all_private()
@@ -62,7 +62,7 @@ async def test_mixed_files_keep_their_order(world, tmp_path):
              attachment(make_av(tmp_path, "mp3"), "同じ名前.mp3")]
     assert "完了しました" in (await submit(world, files)).text
     assert [a.filename for a in last_post(world).attachments] == ["video_1.mp4", "image_2.png", "audio_3.mp3"]
-    assert last_post(world).embeds[0].description == "メディア投稿"
+    assert last_post(world).embeds[0].description == "本文"
 
 
 @needs_ffmpeg

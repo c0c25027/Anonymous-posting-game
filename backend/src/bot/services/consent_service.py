@@ -25,7 +25,7 @@ GUIDE_INTERVAL = 600  # 同じ人に案内の DM を送り直すまでの秒数�
 
 # 利用規約の版(日付)です。docs/terms.md の「版」と同じ日にします(テストで確かめています)。
 # 規約や同意画面の意味を変えたら、両方の日付を改めます。改めると、全員に同意を取り直します。
-TERMS_VERSION = 20261226
+TERMS_VERSION = 20261229
 
 
 def terms_date(version: int = TERMS_VERSION) -> str:
@@ -170,7 +170,8 @@ class ConsentService:
                   else "・週次の抽選は、今は行っていません\n")
         embed.add_field(name="投稿者が開示されるとき", inline=False, value=(
             f"・投稿に {cond.emoji} が **{cond.threshold}個**（Bot の1個を含む）付いたとき\n{weekly}"
-            f"<#{cond.reveal_channel_id}> を見られる人に、あなたの Discord アカウント・投稿番号・元の投稿へのリンクが公開されます。"))
+            f"<#{cond.reveal_channel_id}> を見られる人に、あなたの Discord アカウント・投稿番号・元の投稿へのリンクが公開されます。\n"
+            "**元の投稿にも、あなたのアカウントとユーザー名を書き足します。投稿チャンネルを見られる人全員に表示されます。**"))
         embed.add_field(name="記録と、管理者に分かること", inline=False, value=(
             f"・Bot は投稿者の ID を **{cond.retention_days}日** 保存します。Bot の画面には出ませんが、"
             "管理者は、データベースを開くと投稿者を確認できます\n"
@@ -185,7 +186,7 @@ class ConsentService:
         if has_posts:
             embed.add_field(name="これまでの投稿", inline=False, value=(
                 "同意すると、まだ開示されていないこれまでの投稿も、投稿したときの条件で開示の対象になります。"
-                "対象にしたくない投稿は、先に削除してください。"))
+                "対象にしたくない投稿は、先に削除してください。これまでの投稿は、開示されても元の投稿に名前を書き足しません。"))
         embed.set_footer(text=f"利用規約の版: {terms_date()}。「利用規約を読みました」を押すと、利用規約と上の内容に"
                               "同意したことになります。同意は /my_data でいつでも取り消せます。"
                               "取り消すと、未開示の投稿は開示されなくなります。")

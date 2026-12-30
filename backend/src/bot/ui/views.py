@@ -3,13 +3,19 @@ from __future__ import annotations
 
 import logging
 import secrets
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import discord
 from discord import ui
 
+from ..services.guild_assets import STICKER_MAX
+from ..services.drafts import PendingPost
 from ..services.media_service import PreparedMedia, media_error_text
-from ..services.post_service import PostResult
+from ..services.post_service import PostResult, parse_number
+from ..services.recent_posts import LIMIT
+from .manage import ManageChoiceView
+from .settings import open_settings
 from ..services.rules_service import FULL_MAX, SHORT_MAX
 
 if TYPE_CHECKING:
@@ -181,7 +187,8 @@ class ConsentView(PrivateView):
             log.info("consent screen could not be cleared")
 
 
-async def report_result(interaction: discord.Interaction, res: PostResult, success: str, text: str = "") -> None:
+async def report_result(interaction: discord.Interaction, res: PostResult, success: str, text: str = "",
+                        quiet: bool = False) -> None:
     """投稿の結果を本人にだけ返します。投稿できなかったときは、書いた文を返して、書き直しを防ぎます。
 
     Args:
@@ -189,7 +196,11 @@ async def report_result(interaction: discord.Interaction, res: PostResult, succe
         res: 投稿の結果です。
         success: 成功したときの文です。
         text: 本人が書いた本文です。
+        quiet: True なら、成功したときは何も出しません(「考え中」の表示も消します)。
     """
+    if res.ok and quiet:
+        await interaction.delete_original_response()
+        return
     if res.ok:
         await interaction.followup.send(success, ephemeral=True)
         return
@@ -220,6 +231,7 @@ class PostButtonView(ui.View):
     def for_message(cls, app: "App") -> "PostButtonView":
         """新しいメッセージに付けるボタンを作ります。サーバーのルールがなければ、そのボタンを外します。"""
         view = cls(app)
+        view.remove_item(view.media_button)
         if not app.rules.exists:
             view.remove_item(view.rules_button)
         return view
@@ -232,18 +244,18 @@ class PostButtonView(ui.View):
             return
 
         async def proceed(i: discord.Interaction) -> None:
-            await i.response.send_modal(AnonModal(self.app, await self.app.condition_line()))
+            await open_post_form(self.app, i)
         await pass_gate(self.app, interaction, proceed)
 
     @ui.button(label="メディア付き投稿する", style=discord.ButtonStyle.secondary, emoji="🖼️",
                custom_id="anon_image_post_btn", row=0)
     async def media_button(self, interaction: discord.Interaction, button: ui.Button):
-        """画像・音声・動画と本文を、1つの入力画面で受け付ける（DM は使わない）。"""
+        """以前のメッセージに残るボタン用です。匿名投稿と同じ入力画面を開きます(新しいメッセージには付けません)。"""
         if not await self.app.guard(interaction, None, "ui.media"):
             return
 
         async def proceed(i: discord.Interaction) -> None:
-            await i.response.send_modal(MediaModal(self.app, await self.app.condition_line()))
+            await open_post_form(self.app, i)
         await pass_gate(self.app, interaction, proceed)
 
     @ui.button(style=discord.ButtonStyle.secondary, emoji="📢", custom_id="anon_manage_btn", row=0)
@@ -288,151 +300,290 @@ class PostButtonView(ui.View):
                                                     allowed_mentions=discord.AllowedMentions.none())
 
 
-class AnonModal(BaseModal, title="匿名メッセージ投稿"):
-    """テキスト投稿の入力画面です。先頭に、今の開示の条件を出します。"""
+    @ui.button(label="設定", style=discord.ButtonStyle.secondary, emoji="⚙️", custom_id="anon_settings_btn", row=1)
+    async def settings_button(self, interaction: discord.Interaction, button: ui.Button):
+        """設定の画面を、本人にだけ見せる。"""
+        if not await self.app.guard(interaction, None, "ui.settings"):
+            return
+        await open_settings(self.app, interaction)
 
-    def __init__(self, app: "App", notice: str = ""):
+
+class ReplyPicker:
+    """返信先の選択欄です。直近の投稿から選ぶか、「その他」を選んで後で番号を入力します。"""
+
+    NONE = "none"    # 返信しない
+    OLDER = "older"  # その他(送信の後で番号を入力する)
+
+    def __init__(self, app: "App", current: str = ""):
+        """選択欄を作ります。一覧は、画面を開いた時点のものです。
+
+        Args:
+            app: App です。
+            current: はじめから選んでおく返信先の番号です(書きかけの続きで使います)。
+        """
+        posts = app.recent.items()
+        number = parse_number(current) if current else None
+        if number is not None:
+            chosen = str(number) if number in {p.post_id for p in posts} else self.OLDER
+        else:
+            chosen = self.OLDER if current == self.OLDER else self.NONE
+        options = [discord.SelectOption(label="なし（返信しない）", value=self.NONE, default=chosen == self.NONE)]
+        for post in posts:
+            label, description = post.parts()
+            options.append(discord.SelectOption(label=label, description=description, value=str(post.post_id),
+                                                default=chosen == str(post.post_id)))
+        options.append(discord.SelectOption(label="その他（次の画面で番号を入力）", value=self.OLDER,
+                                            default=chosen == self.OLDER))
+        self.select = ui.Select(options=options, required=False, min_values=0, max_values=1)
+
+    def add_to(self, modal: ui.Modal) -> None:
+        """入力画面に、選択欄を加えます。"""
+        modal.add_item(ui.Label(text="返信先（任意）", component=self.select,
+                                description=f"直近1週間の投稿（新しい順に{LIMIT}件まで）"))
+
+    def read(self) -> str:
+        """選んだ返信先を返します。返信しないときは空文字、「その他」のときは OLDER です。"""
+        chosen = self.select.values[0] if self.select.values else self.NONE
+        return "" if chosen == self.NONE else chosen
+
+
+def with_reply_note(res: PostResult, reply: str, message: str) -> str:
+    """返信先が見つからなかったときは、成功の文にそのことを添えます。"""
+    if res.ok and res.reply_missed:
+        return f"{message}\n⚠️ 指定した返信先（{reply}）が見つからないため、返信なしで投稿しました。"
+    return message
+
+
+async def open_post_form(app: "App", interaction: discord.Interaction, reply_to: int | None = None) -> None:
+    """入力画面を開きます。書きかけがあれば、先に続きから書くかを聞きます。
+
+    Args:
+        app: App です。
+        interaction: まだ応答していないインタラクションです。
+        reply_to: 右クリックから返信するときの、返信先の投稿番号です。
+    """
+    if app.drafts.get(interaction.user.id) is not None:
+        await interaction.response.send_message("前回の続きから書きますか。", ephemeral=True,
+                                                view=ResumeView(app, interaction.user.id, reply_to))
+        return
+    await interaction.response.send_modal(AnonModal(app, await app.condition_line(), reply_to=reply_to))
+
+
+class OwnerOnlyView(ui.View):
+    """見せた本人だけが操作できる画面の土台です。"""
+
+    def __init__(self, app: "App", user_id: int, timeout: float = 600):
+        """App と、操作できる人の ID を受け取ります。"""
+        super().__init__(timeout=timeout)
+        self.app, self.user_id = app, user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        """本人以外の操作を受け付けません。"""
+        return interaction.user.id == self.user_id
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: Any) -> None:
+        """未処理の例外を記録し、本人には決まった文を返します。"""
+        log.error("view error: %s", type(error).__name__, exc_info=error)
+        await _safe_followup(interaction, ERROR_TEXT)
+
+
+class ResumeView(OwnerOnlyView):
+    """書きかけの続きから書くか、新しく書くかを選ぶ画面です。"""
+
+    def __init__(self, app: "App", user_id: int, reply_to: int | None = None):
+        """操作できる人の ID と、決まっている返信先(あれば)を受け取ります。"""
+        super().__init__(app, user_id)
+        self.reply_to = reply_to
+
+    @ui.button(label="続きから書く", style=discord.ButtonStyle.primary)
+    async def resume(self, interaction: discord.Interaction, button: ui.Button):
+        """書きかけの内容を入れた入力画面を開きます。"""
+        draft = self.app.drafts.get(self.user_id)
+        await interaction.response.send_modal(AnonModal(self.app, await self.app.condition_line(), draft=draft,
+                                                        reply_to=self.reply_to))
+
+    @ui.button(label="新しく書く", style=discord.ButtonStyle.secondary)
+    async def fresh(self, interaction: discord.Interaction, button: ui.Button):
+        """書きかけを捨てて、空の入力画面を開きます。"""
+        self.app.drafts.drop(self.user_id)
+        await interaction.response.send_modal(AnonModal(self.app, await self.app.condition_line(),
+                                                        reply_to=self.reply_to))
+
+
+class AnonModal(BaseModal, title="匿名メッセージ投稿"):
+    """投稿の入力画面です。本文、添付(任意)、返信先の順に入力します。"""
+
+    def __init__(self, app: "App", notice: str = "", draft: PendingPost | None = None,
+                 reply_to: int | None = None):
         """入力欄を作ります。
 
         Args:
             app: App です。
             notice: 先頭に出す、開示の条件の短い説明です。
+            draft: 続きから書くときの、書きかけの内容です。
+            reply_to: 返信先が決まっているときの投稿番号です(選択欄の代わりに、先頭に表示します)。
         """
         super().__init__(app)
-        if notice:
-            self.add_item(ui.TextDisplay(notice))
-        self.content = ui.TextInput(style=discord.TextStyle.paragraph, required=True, max_length=POST_MAX_CHARS)
-        self.reply_id = ui.TextInput(placeholder="番号を入力", required=False, max_length=10)
-        self.add_item(ui.Label(text=f"内容 ({POST_MAX_CHARS}文字まで)", component=self.content))
-        self.add_item(ui.Label(text="返信先No (任意)", component=self.reply_id))
-
-    async def on_submit(self, interaction: discord.Interaction):
-        """投稿を作成し、結果を本人にだけ返す。"""
-        await interaction.response.defer(ephemeral=True)
-        res = await self.app.post.create(interaction.user.id, self.content.value, self.reply_id.value or "")
-        await report_result(interaction, res, f"✅ No.{res.post_id or 0:04} 投稿が完了しました。", self.content.value)
-
-
-class MediaModal(BaseModal, title="メディア付き匿名投稿"):
-    """ファイル・本文・返信先を、1つの画面で入力します。"""
-
-    def __init__(self, app: "App", notice: str = ""):
-        """入力欄を作ります(引数は AnonModal と同じです)。"""
-        super().__init__(app)
         cfg = app.config
+        self.carried = list(draft.files) if draft else []
+        if self.carried:
+            notice += (f"\n📎 前回の添付 {len(self.carried)}個を引き継ぎます。"
+                       "下で選び直すと、置き換えます。")
+        self.reply_to = reply_to
+        if reply_to is not None:
+            notice += f"\n↩️ 返信先: No.{reply_to:04}"
         if notice:
-            self.add_item(ui.TextDisplay(notice))
-        self.files = ui.FileUpload(required=True, min_values=1, max_values=min(cfg.media_max_files, 10))
-        self.content = ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=POST_MAX_CHARS,
-                                    placeholder="テキストを入力（省略可）")
-        self.reply_id = ui.TextInput(placeholder="番号を入力", required=False, max_length=10)
+            self.add_item(ui.TextDisplay(notice.strip()))
+        self.content = ui.TextInput(style=discord.TextStyle.paragraph, required=True, max_length=POST_MAX_CHARS,
+                                    default=(draft.text[:POST_MAX_CHARS] or None) if draft else None)
+        self.add_item(ui.Label(text=f"内容 ({POST_MAX_CHARS}文字まで)", component=self.content))
+        self.files = ui.FileUpload(required=False, min_values=0, max_values=min(cfg.media_max_files, 10))
         mib = 1024 * 1024
         self.add_item(ui.Label(
-            text="画像・音声・動画", component=self.files,
+            text="画像・音声・動画（任意）", component=self.files,
             description=f"{cfg.media_max_files}個まで・1個{cfg.media_max_bytes // mib}MiB・"
                         f"合計{cfg.media_max_total_bytes // mib}MiBまで。ファイル名と撮影情報は消します"))
-        self.add_item(ui.Label(text=f"内容（任意・{POST_MAX_CHARS}文字まで）", component=self.content))
-        self.add_item(ui.Label(text="返信先No (任意)", component=self.reply_id))
+        self.reply = None
+        if reply_to is None:
+            self.reply = ReplyPicker(app, draft.reply if draft else "")
+            self.reply.add_to(self)
+        self.sticker = None
+        choices = app.assets.choices()
+        if choices and len(self.children) < 5:  # 入力画面に置ける部品は5個までです
+            chosen = set(draft.sticker_ids) if draft else set()
+            self.sticker = ui.Select(required=False, min_values=0, max_values=min(STICKER_MAX, len(choices)),
+                                     options=[discord.SelectOption(label=s.name[:100], value=str(s.id),
+                                                                   default=s.id in chosen) for s in choices])
+            self.add_item(ui.Label(text="スタンプ（任意）", component=self.sticker,
+                                   description="このサーバーのスタンプを3個まで"))
 
     async def on_submit(self, interaction: discord.Interaction):
-        """ファイルを処理して投稿する。"""
-        await interaction.response.defer(ephemeral=True)
-        await post_with_media(self.app, interaction, list(self.files.values), (self.content.value or "").strip(),
-                              self.reply_id.value or "")
+        """投稿する。返信先に「その他」を選んだときは、番号を聞いてから投稿する。"""
+        await interaction.response.defer(ephemeral=True, thinking=True)  # 右クリックから開いた場合も、応答できます
+        files = list(self.files.values) or self.carried
+        reply = str(self.reply_to) if self.reply is None else self.reply.read()
+        stickers = [int(v) for v in self.sticker.values] if self.sticker else []
+        post = PendingPost(self.content.value, reply, files, sticker_ids=stickers)
+        await continue_post(self.app, interaction, post)
 
 
-async def post_with_media(app: "App", interaction: discord.Interaction, attachments: list[Any], text: str,
-                          reply: str) -> None:
-    """添付を確かめ、付加情報を取り除いて投稿し、結果を本人にだけ返します。
+async def continue_post(app: "App", interaction: discord.Interaction, post: PendingPost) -> None:
+    """返信先の番号がまだなら聞き、そろっていれば投稿します。
 
     Args:
         app: App です。
         interaction: 応答済み(defer 済み)のインタラクションです。
-        attachments: Discord から届いた添付です。
-        text: 本文です(空なら「メディア投稿」とします)。
-        reply: 返信先の番号です。
+        post: 投稿の内容です。
     """
-    errors = app.media.validate(attachments)
+    if post.reply == ReplyPicker.OLDER:
+        if post.anon_name is None:
+            app.drafts.put(interaction.user.id, replace(post))  # 番号を入力せずにやめても、続きから書けるようにします
+        post.reply = ""
+        await interaction.followup.send("返信先の番号を入力してください。入力すると投稿します。", ephemeral=True,
+                                        view=NumberAskView(app, interaction.user.id, post))
+        return
+    await submit_post(app, interaction, post)
+
+
+class NumberAskView(OwnerOnlyView):
+    """返信先の番号の入力画面を開くボタンです(入力画面の送信には、入力画面を続けて返せないためです)。"""
+
+    def __init__(self, app: "App", user_id: int, post: PendingPost):
+        """投稿の内容を受け取ります。"""
+        super().__init__(app, user_id, timeout=900)
+        self.post = post
+
+    @ui.button(label="番号を入力", style=discord.ButtonStyle.primary)
+    async def ask(self, interaction: discord.Interaction, button: ui.Button):
+        """番号の入力画面を開きます。"""
+        await interaction.response.send_modal(ReplyNumberModal(self.app, self.post))
+
+
+class ReplyNumberModal(BaseModal, title="返信先の番号"):
+    """返信先の番号を入力して、投稿する画面です。"""
+
+    def __init__(self, app: "App", post: PendingPost):
+        """投稿の内容を受け取ります。"""
+        super().__init__(app)
+        self.post = post
+        self.number = ui.TextInput(required=True, max_length=10, placeholder="例: 12")
+        self.add_item(ui.Label(text="返信先の投稿番号", description="No. の数字だけを入力してください",
+                               component=self.number))
+
+    async def on_submit(self, interaction: discord.Interaction):
+        """番号を確かめて投稿します。数字でなければ、もう一度聞きます。"""
+        await interaction.response.defer(ephemeral=True)
+        if parse_number(self.number.value) is None:
+            await interaction.followup.send("❌ 番号は数字で入力してください。", ephemeral=True,
+                                            view=NumberAskView(self.app, interaction.user.id, self.post))
+            return
+        self.post.reply = self.number.value.strip()
+        await submit_post(self.app, interaction, self.post)
+
+
+async def submit_post(app: "App", interaction: discord.Interaction, post: PendingPost) -> None:
+    """投稿して、結果を本人にだけ返します。投稿できなければ、書きかけとして残します。
+
+    Args:
+        app: App です。
+        interaction: 応答済み(defer 済み)のインタラクションです。
+        post: 投稿の内容です。
+    """
+    admin = post.anon_name is not None
+    if admin and not await app.guard(interaction, "admin", "post.custom"):
+        return
+    res = await (post_with_media(app, interaction.user.id, post) if post.files
+                 else app.post.create(interaction.user.id, post.text, post.reply,
+                                      anon_name=post.anon_name, color=post.color, sticker_ids=post.sticker_ids))
+    if admin:
+        await app.repos.audit.log(interaction.user.id, "post.custom", f"No.{res.post_id or 0:04}",
+                                  "ok" if res.ok else "error")
+    if res.ok:
+        app.drafts.drop(interaction.user.id)
+        success = (f"✅ 名前: {post.anon_name} で No.{res.post_id:04} を投稿しました。" if admin
+                   else f"✅ No.{res.post_id:04} 投稿が完了しました。")
+        if res.url:
+            success += f"\n{res.url}"
+        quiet = (not admin and not res.reply_missed
+                 and not (await app.user_settings.get(interaction.user.id)).posted_notice)
+        await report_result(interaction, res, with_reply_note(res, post.reply, success), quiet=quiet)
+        return
+    if not admin:
+        app.drafts.put(interaction.user.id, post)
+    await report_result(interaction, res, "", post.text)
+
+
+async def post_with_media(app: "App", user_id: int, post: PendingPost) -> PostResult:
+    """添付を確かめ、付加情報を取り除いて投稿します。
+
+    Args:
+        app: App です。
+        user_id: 投稿する人です。
+        post: 投稿の内容です。添付に問題があるときは、書きかけから添付を外します。
+
+    Returns:
+        投稿の結果です。
+    """
+    errors = app.media.validate(post.files)
     if errors:
-        await interaction.followup.send("❌ " + "\n".join(errors), ephemeral=True)
-        return
-    allowed = await app.gate.check(interaction.user.id)  # 大きなファイルを処理する前に、投稿できるかを確かめます
+        post.files = []
+        return PostResult(False, error="media", message="❌ " + "\n".join(errors))
+    allowed = await app.gate.check(user_id)  # 大きなファイルを処理する前に、投稿できるかを確かめます
     if not allowed.ok:
-        await report_result(interaction, PostResult(False, error=allowed.kind, message=allowed.message), "", text)
-        return
+        return PostResult(False, error=allowed.kind, message=allowed.message)
     folder = None
     try:
         media: list[PreparedMedia]
-        folder, media = await app.media.prepare(attachments)
-        res = await app.post.create(interaction.user.id, text or "メディア投稿", reply, media=media)
+        folder, media = await app.media.prepare(post.files)
+        return await app.post.create(user_id, post.text.strip(), post.reply, media=media, sticker_ids=post.sticker_ids,
+                                     anon_name=post.anon_name, color=post.color)
     except Exception as e:
         log.error("media post failed: %s", type(e).__name__)
-        await interaction.followup.send(media_error_text(e), ephemeral=True)
-        return
+        post.files = []
+        return PostResult(False, error="media", message=media_error_text(e))
     finally:
         if folder is not None:
             app.media.cleanup(folder)
-    await report_result(interaction, res, f"✅ No.{res.post_id or 0:04} でメディア付き匿名投稿が完了しました！", text)
-
-
-# ---------------------------------------------------------------------------
-# 削除・通報
-# ---------------------------------------------------------------------------
-
-class ManageChoiceView(ui.View):
-    """「自分の投稿を削除」と「投稿を通報」を選ぶ画面です。"""
-
-    def __init__(self, app: "App"):
-        """App を受け取ります。"""
-        super().__init__(timeout=300)
-        self.app = app
-
-    @ui.button(label="自分の投稿を削除", style=discord.ButtonStyle.secondary, emoji="🗑️")
-    async def delete(self, interaction: discord.Interaction, button: ui.Button):
-        """削除する投稿番号の入力画面を開く。"""
-        await interaction.response.send_modal(DeleteModal(self.app))
-
-    @ui.button(label="投稿を通報", style=discord.ButtonStyle.danger, emoji="🚨")
-    async def report(self, interaction: discord.Interaction, button: ui.Button):
-        """通報の入力画面を開く。"""
-        await interaction.response.send_modal(ReportModal(self.app))
-
-
-class DeleteModal(BaseModal, title="自分の投稿を削除"):
-    """削除する投稿番号の入力画面です。"""
-
-    def __init__(self, app: "App"):
-        """入力欄を作ります。"""
-        super().__init__(app)
-        self.number = ui.TextInput(required=True, max_length=10, placeholder="例: 12")
-        self.add_item(ui.Label(text="削除したい投稿番号", description="No. の数字だけを入力してください",
-                               component=self.number))
-
-    async def on_submit(self, interaction: discord.Interaction):
-        """削除して、結果を本人にだけ返す。"""
-        await interaction.response.defer(ephemeral=True)
-        res = await self.app.manage.delete(interaction.user.id, self.number.value)
-        await interaction.followup.send(res.message, ephemeral=True)
-
-
-class ReportModal(BaseModal, title="投稿を通報"):
-    """通報する投稿番号と理由の入力画面です。"""
-
-    def __init__(self, app: "App"):
-        """入力欄を作ります。"""
-        super().__init__(app)
-        self.number = ui.TextInput(required=True, max_length=10, placeholder="例: 12")
-        self.reason = ui.TextInput(style=discord.TextStyle.paragraph, required=True, max_length=200,
-                                   placeholder="理由（200文字まで）")
-        self.add_item(ui.Label(text="通報したい投稿番号", description="No. の数字だけを入力してください",
-                               component=self.number))
-        self.add_item(ui.Label(text="理由", description="通報した人は、投稿者には伝わりません", component=self.reason))
-
-    async def on_submit(self, interaction: discord.Interaction):
-        """通報を受け付け、結果を本人にだけ返す。"""
-        await interaction.response.defer(ephemeral=True)
-        res = await self.app.manage.report(interaction.user.id, self.number.value, self.reason.value)
-        await interaction.followup.send(res.message, ephemeral=True)
 
 
 # ---------------------------------------------------------------------------
@@ -449,10 +600,10 @@ class AdminCustomModal(BaseModal, title="【管理者】名前指定投稿"):
             self.add_item(ui.TextDisplay(notice))
         self.custom_name = ui.TextInput(placeholder="名前を入力", required=True, max_length=50)
         self.content = ui.TextInput(style=discord.TextStyle.paragraph, required=True, max_length=ADMIN_POST_MAX_CHARS)
-        self.reply_id = ui.TextInput(placeholder="番号を入力", required=False, max_length=10)
         self.add_item(ui.Label(text="表示名", component=self.custom_name))
         self.add_item(ui.Label(text=f"内容 ({ADMIN_POST_MAX_CHARS}文字まで)", component=self.content))
-        self.add_item(ui.Label(text="返信先No (任意)", component=self.reply_id))
+        self.reply = ReplyPicker(app)
+        self.reply.add_to(self)
 
     async def on_submit(self, interaction: discord.Interaction):
         """権限を再確認し、本文の長さをサーバー側でも確かめてから、金色Embedで投稿する。
@@ -468,13 +619,9 @@ class AdminCustomModal(BaseModal, title="【管理者】名前指定投稿"):
                 ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        res = await self.app.post.create(interaction.user.id, self.content.value, self.reply_id.value or "",
-                                         anon_name=self.custom_name.value, color=discord.Color.gold())
-        await self.app.repos.audit.log(interaction.user.id, "post.custom", f"No.{res.post_id or 0:04}",
-                                       "ok" if res.ok else "error")
-        await report_result(interaction, res,
-                            f"✅ 名前: {self.custom_name.value} で No.{res.post_id or 0:04} を投稿しました。",
-                            self.content.value)
+        post = PendingPost(self.content.value, self.reply.read(), anon_name=self.custom_name.value,
+                           color=discord.Color.gold())
+        await continue_post(self.app, interaction, post)
 
 
 class RulesModal(BaseModal, title="サーバーのルールを書く"):

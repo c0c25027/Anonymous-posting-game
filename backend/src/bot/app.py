@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,14 +16,22 @@ from .database.migrations import migrate
 from .services.admin_service import AdminService
 from .services.backup_service import BackupService
 from .services.changes_service import SettingsChangeService
+from .services.common import get_channel_safe
 from .services.conditions import ConditionsReader
 from .services.consent_service import ConsentService
+from .services.drafts import DraftStore
 from .services.gate import PostGate
+from .services.guild_assets import GuildAssets
+from .services.reply_notice import ReplyNotifier
+from .services.server_settings import ServerSettings
+from .services.user_settings import UserSettingsService
+from .services.word_filter import WordFilter
 from .services.media_service import MediaService
 from .services.my_data_service import MyDataService
 from .services.notification_service import NotificationService
 from .services.post_content import PostContentFetcher
 from .services.post_service import PostService
+from .services.recent_posts import RecentPosts
 from .services.digest_service import DigestService
 from .services.manual_service import ManualService
 from .services.support_service import SupportService
@@ -57,19 +66,27 @@ class App:
             settings=R.SettingsRepository(db), posts=R.PostRepository(db), admins=R.AdminRepository(db),
             audit=R.AuditRepository(db), history=R.RevealHistoryRepository(db), jobs=R.JobRepository(db),
             notifs=R.NotificationRepository(db), reports=R.ReportRepository(db),
-            support=R.SupportRepository(db), consents=R.ConsentRepository(db),
+            support=R.SupportRepository(db), consents=R.ConsentRepository(db), words=R.WordRepository(db),
+            user_settings=R.UserSettingsRepository(db),
             changes=R.SettingsChangeRepository(db), restrictions=R.RestrictionRepository(db))
         r = self.repos
         self.names = NameProvider(config.names_file)
         self.notifier = NotificationService(r.admins, r.notifs, client)
         self.admin = AdminService(r.admins, r.audit, self.notifier)
         self.media = MediaService(config)
+        self.recent = RecentPosts()
+        self.drafts = DraftStore()
         self.conditions = ConditionsReader(r.settings, config)
         self.changes = SettingsChangeService(r.changes, r.settings, self.notifier, config)
         self.rules = RulesService(r.settings, r.audit, self.changes, client, config)
         self.consent = ConsentService(r.consents, r.posts, self.changes, self.conditions, self.rules, config)
         self.restrictions = RestrictionService(r.restrictions, r.posts, self.admin, r.audit, self.notifier, config)
-        self.gate = PostGate(self.restrictions, self.consent, config)
+        self.words = WordFilter(r.words, r.audit)
+        self.server = ServerSettings(self)
+        self.assets = GuildAssets(self)
+        self.user_settings = UserSettingsService(r.user_settings)
+        self.reply_notice = ReplyNotifier(r.posts, r.consents, self.user_settings, client)
+        self.gate = PostGate(self.restrictions, self.consent, config, slowmode_left=self.slowmode_left)
         self.retention = RetentionService(r.posts, r.reports, r.consents, r.restrictions, r.support, r.audit,
                                           r.settings, self.notifier, config)
         state_lock = asyncio.Lock()  # 開示と削除を、同時に進めないためのロック
@@ -109,11 +126,16 @@ class App:
         app = cls(config, client, db)
         app.post = PostService(app.repos.posts, app.repos.settings, app.repos.audit, app.notifier,
                                client, config, app.names, lambda: view_factory(app), app.gate, app.conditions,
-                               app.reveal.state_lock)
+                               app.reveal.state_lock, app.recent)
         app.post.on_deleted = app.reveal.erase
         app.post.on_posted = app.rules.schedule
+        app.post.words = app.words
+        app.post.assets = app.assets
+        app.post.on_reply = app.reply_notice.schedule
         app.my_data = MyDataService(app.repos.posts, app.repos.consents, app.repos.reports, app.repos.restrictions,
                                     app.repos.support, app.repos.audit, app.post, config)
+        app.my_data.user_settings = app.repos.user_settings
+        app.retention.user_settings = app.repos.user_settings
         app.support = SupportService(app.repos.support, app.repos.admins, app.repos.audit, app.admin, app.notifier,
                                      client, lambda: app.post, config, support_answer_view)
         app.reports = ReportService(app.repos.reports, app.repos.posts, app.repos.audit, app.admin,
@@ -146,6 +168,12 @@ class App:
         """入力画面の先頭に出す、今の開示の条件を返します。"""
         return (await self.conditions.read()).one_line()
 
+    async def load_recent_posts(self) -> None:
+        """返信先の一覧を、投稿チャンネルの履歴から作り直します。チャンネルを読めなければ、何もしません。"""
+        channel = await get_channel_safe(self.client, self.config.post_channel_id)
+        if channel is not None:
+            log.info("recent posts loaded: %d", await self.recent.load(channel, self.repos.posts))
+
     async def resolve_guild(self) -> int | None:
         """許可 Guild を確定する。GUILD_ID 未設定なら投稿チャンネルの Guild を使う。"""
         if self.allowed_guild_id is None:
@@ -157,6 +185,35 @@ class App:
                     ch = None
             self.allowed_guild_id = getattr(getattr(ch, "guild", None), "id", None)
         return self.allowed_guild_id
+
+    async def is_member(self, user_id: int) -> bool:
+        """その人が、このサーバーのメンバーかを Discord に確かめます。確かめられなければ False です。
+
+        Args:
+            user_id: 調べる人です。
+        """
+        guild_id = await self.resolve_guild()
+        if guild_id is None:
+            return False
+        try:
+            guild = self.client.get_guild(guild_id) or await self.client.fetch_guild(guild_id)
+            await guild.fetch_member(user_id)
+        except discord.HTTPException as e:
+            log.info("member check failed: %s", type(e).__name__)
+            return False
+        return True
+
+    async def slowmode_left(self, user_id: int) -> float:
+        """低速モードで、次の投稿まで残っている秒数を返します。投稿の記録の時刻から求めます。
+
+        Args:
+            user_id: 投稿しようとしている人です。
+        """
+        seconds = await self.server.slowmode()
+        if not seconds:
+            return 0
+        last = await self.repos.posts.last_posted_at(user_id)
+        return 0 if last is None else max(0.0, last + seconds - time.time())
 
     async def guard(self, interaction: discord.Interaction, minimum: str | None, action: str) -> bool:
         """コマンドの実行可否を判定する（Guild 一致＋アプリ側の権限検査）。

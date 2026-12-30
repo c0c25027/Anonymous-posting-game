@@ -10,7 +10,9 @@ from dotenv import load_dotenv
 from bot.app import App
 from bot.config import OFFICIAL_PRIVACY_URL, Config, ConfigError
 from bot.cogs.admin_cog import AdminCog
+from bot.cogs.dm_cog import DmCog
 from bot.cogs.events_cog import EventsCog
+from bot.cogs.menu_cog import MenuCog
 from bot.cogs.post_cog import PostCog
 from bot.cogs.support_cog import SupportCog
 from bot.services.av_tool import AvTool
@@ -42,8 +44,13 @@ class AnonBot(commands.Bot):
         await self.add_cog(AdminCog(self))
         await self.add_cog(SupportCog(self))
         await self.add_cog(EventsCog(self))
+        await self.add_cog(MenuCog(self))
+        await self.add_cog(DmCog(self))
         await self.tree.sync()
         log.info("slash commands synced")
+
+    async def on_message(self, message: discord.Message):
+        """文字で打つコマンドは使いません。DM の本文が、コマンドのエラーとしてログに出るのを防ぎます。"""
 
     async def on_ready(self):
         """起動完了時: Guild 解決・起動時照合・バックアップ・メディア一時ファイル掃除・起動通知。"""
@@ -54,6 +61,7 @@ class AnonBot(commands.Bot):
         self._started = True
         report = await self.app.recovery.run()
         log.info("recovery: %s", report)
+        await self.app.load_recent_posts()
         await self.app.content.verify_permissions()  # 本文の取得に必要な権限が無ければ、管理者へ通知する
         await self.app.backup.run("startup")
         self.app.media.cleanup_all()  # 前回の停止で残った添付の一時ファイルを消す
